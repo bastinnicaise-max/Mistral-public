@@ -156,6 +156,28 @@ def fetch_html(page_url, timeout=20):
     return response.text
 
 
+def load_source(source, timeout=20):
+    """
+    Charge le contenu à analyser depuis une URL (http/https)
+    ou depuis un fichier local (.js, .html, .txt, ...).
+    """
+    source = source.strip()
+    if source.startswith("view-source:"):
+        source = source[len("view-source:"):].strip()
+
+    if re.match(r"^https?://", source, re.IGNORECASE):
+        return fetch_html(source, timeout)
+
+    path = Path(source).expanduser()
+    if not path.is_file():
+        raise ValueError(
+            f"Source introuvable : {source!r} "
+            "(attendu : lien http(s):// ou chemin de fichier existant)"
+        )
+
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
 # ---------- ANALYSE DE PAGE ----------
 
 class PageAnalysis:
@@ -409,10 +431,15 @@ def run_gui(cmd_base):
             main.columnconfigure(0, weight=1)
             main.rowconfigure(11, weight=1)
 
-            ttk.Label(main, text="Lien de la page :").grid(row=0, column=0, sticky="w")
+            ttk.Label(main, text="Lien de la page ou fichier local (.js/.html) :").grid(
+                row=0, column=0, sticky="w")
+            url_row = ttk.Frame(main)
+            url_row.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+            url_row.columnconfigure(0, weight=1)
             self.url_var = tk.StringVar()
-            ttk.Entry(main, textvariable=self.url_var).grid(
-                row=1, column=0, sticky="ew", pady=(0, 6))
+            ttk.Entry(url_row, textvariable=self.url_var).grid(row=0, column=0, sticky="ew")
+            ttk.Button(url_row, text="Fichier…", command=self.choose_source_file).grid(
+                row=0, column=1, padx=(6, 0))
 
             ttk.Label(main, text="Dossier de destination :").grid(row=2, column=0, sticky="w")
             dest_row = ttk.Frame(main)
@@ -428,7 +455,8 @@ def run_gui(cmd_base):
             self.btn_analyse.grid(row=4, column=0, sticky="w", pady=(2, 6))
 
             self.info_var = tk.StringVar(
-                value="Renseigne le lien puis clique sur « Analyser la page ».")
+                value="Renseigne le lien (ou choisis un fichier .js/.html) "
+                      "puis clique sur « Analyser la page ».")
             ttk.Label(main, textvariable=self.info_var, wraplength=760,
                       foreground="#555555").grid(row=5, column=0, sticky="w", pady=(0, 6))
 
@@ -520,25 +548,36 @@ def run_gui(cmd_base):
             if path:
                 self.dest_var.set(path)
 
+        def choose_source_file(self):
+            path = filedialog.askopenfilename(
+                initialdir=str(self.script_dir),
+                filetypes=[
+                    ("Fichiers JS / HTML", "*.js *.html *.htm *.txt"),
+                    ("Tous les fichiers", "*.*"),
+                ],
+            )
+            if path:
+                self.url_var.set(path)
+
         def on_analyse(self):
-            url = self.url_var.get().strip()
-            if not url:
-                messagebox.showwarning("Lien manquant",
-                                       "Renseigne d'abord le lien de la page.")
+            source = self.url_var.get().strip()
+            if not source:
+                messagebox.showwarning("Source manquante",
+                                       "Renseigne d'abord le lien ou le fichier à analyser.")
                 return
             self.set_busy(True)
             self.info_var.set("Analyse de la page en cours…")
             threading.Thread(target=self._analyse_worker, args=(url,),
                              daemon=True).start()
 
-        def _analyse_worker(self, url):
+        def _analyse_worker(self, source):
             try:
-                html = fetch_html(url)
+                html = load_source(source)
                 analysis = analyse_page(html)
             except Exception as exc:
                 self.log(f"[ERREUR] Analyse impossible : {exc}")
                 self._call(lambda: self.info_var.set(
-                    "Analyse impossible, vérifie le lien."))
+                    "Analyse impossible, vérifie le lien ou le fichier."))
                 self.set_busy(False)
                 return
 
@@ -664,15 +703,16 @@ def run_cli(args):
     except OSError as exc:
         sys.exit(f"Dossier de destination invalide : {exc}")
 
-    page_url = args.url or input("Lien de la page : ").strip()
-    if not page_url:
-        sys.exit("Aucun lien fourni.")
+    source = args.fichier or args.url or input(
+        "Lien de la page ou fichier local (.js/.html) : ").strip()
+    if not source:
+        sys.exit("Aucune source fournie.")
 
-    print("\nTéléchargement de la page...")
+    print("\nChargement de la source...")
     try:
-        html = fetch_html(page_url)
-    except requests.RequestException as exc:
-        sys.exit(f"Impossible de récupérer la page : {exc}")
+        html = load_source(source)
+    except (requests.RequestException, ValueError) as exc:
+        sys.exit(f"Impossible de récupérer la source : {exc}")
     except RuntimeError as exc:
         sys.exit(str(exc))
 
@@ -740,6 +780,9 @@ def main():
                         help="force l'interface graphique (tkinter)")
     parser.add_argument("--dest", help="dossier de destination (mode console)")
     parser.add_argument("--url", help="lien de la page (mode console)")
+    parser.add_argument("--fichier", "--file", dest="fichier",
+                        help="fichier local .js/.html à analyser à la place de l'URL "
+                             "(mode console)")
     parser.add_argument("--episodes", help="sélection d'épisodes, ex : 225,227-369 "
                                            "(mode console)")
     parser.add_argument("--max-retries", type=int, default=None,
