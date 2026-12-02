@@ -195,6 +195,10 @@ class PageAnalysis:
 
 def order_lists(link_lists):
     """Liste prioritaire = première liste contenant un lien sibnet."""
+    if not link_lists:
+        raise ValueError(
+            "Aucune liste de liens de téléchargement trouvée "
+            "(seul epsAS a été détecté).")
     priority_name = next(
         (name for name, lst in link_lists.items()
          if any("sibnet" in url.lower() for url in lst)),
@@ -744,7 +748,7 @@ def run_gui(cmd_base):
 
 # ---------- MODE CONSOLE ----------
 
-def run_cli(args):
+def run_cli(args, cmd_base):
     print("=== Téléchargeur multi-sources yt-dlp ===\n")
 
     script_dir = Path(__file__).resolve().parent
@@ -798,7 +802,6 @@ def run_cli(args):
     print(f"\nÉpisodes disponibles : {min(episode_numbers)} à {max(episode_numbers)} "
           f"({len(episode_numbers)} épisodes)")
     print("Détail :", ", ".join(str(n) for n in episode_numbers))
-
     selection = args.episodes or input("\nQuels épisodes télécharger ? ")
     try:
         wanted = parse_episode_selection(selection)
@@ -863,7 +866,7 @@ def main():
         sys.exit("Le module 'requests' est manquant. "
                  "Installe-le avec : pip install requests")
 
-    run_cli(args)
+    run_cli(args, cmd_base)
 
 
 if __name__ == "__main__":
