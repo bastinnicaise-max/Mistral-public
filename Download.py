@@ -472,6 +472,11 @@ def run_gui(cmd_base):
             self.last_entry = ttk.Entry(num_frame, textvariable=self.last_var,
                                         width=8, state="disabled")
             self.last_entry.grid(row=0, column=3, padx=(4, 0))
+            self.range_var = tk.StringVar()
+            ttk.Label(num_frame, textvariable=self.range_var, foreground="#555555").grid(
+                row=1, column=0, columnspan=4, sticky="w", pady=(4, 0))
+            self.first_var.trace_add("write", lambda *_: self._update_range_label())
+            self.last_var.trace_add("write", lambda *_: self._update_range_label())
 
             ttk.Label(main, text="Épisodes à télécharger (ex : 225, 227-369) :").grid(
                 row=7, column=0, sticky="w")
@@ -598,6 +603,7 @@ def run_gui(cmd_base):
                     self.last_var.set(str(max(nums)) if nums else "")
                     self.first_entry.configure(state="disabled")
                     self.last_entry.configure(state="disabled")
+                    self._update_range_label()
                     self.set_busy(False)
             elif analysis.numbering_mode == "count":
                 self.log(f"{analysis.episode_count} épisode(s) trouvés dans les listes.")
@@ -608,6 +614,7 @@ def run_gui(cmd_base):
                         "indique le numéro du premier épisode.")
                     self.first_entry.configure(state="normal")
                     self.last_entry.configure(state="disabled")
+                    self._update_range_label()
                     self.set_busy(False)
             else:
                 def update():
@@ -616,6 +623,7 @@ def run_gui(cmd_base):
                         "du premier et du dernier épisode.")
                     self.first_entry.configure(state="normal")
                     self.last_entry.configure(state="normal")
+                    self._update_range_label()
                     self.set_busy(False)
 
             self._call(update)
@@ -623,6 +631,50 @@ def run_gui(cmd_base):
         def _int_or_none(self, text):
             text = text.strip()
             return int(text) if text else None
+
+        def _update_range_label(self, *_):
+            analysis = self.analysis
+            if analysis is None:
+                self.range_var.set("")
+                return
+
+            if analysis.numbering_mode == "auto":
+                nums = analysis.episode_numbers
+                if nums:
+                    self.range_var.set(
+                        f"Épisodes disponibles : {min(nums)} à {max(nums)} "
+                        f"({len(nums)} épisodes)")
+                else:
+                    self.range_var.set("")
+                return
+
+            if analysis.numbering_mode == "count":
+                first = self._int_or_none(self.first_var.get())
+                if first is None:
+                    self.range_var.set(
+                        f"{analysis.episode_count} épisode(s) trouvés : "
+                        "tape le numéro du premier épisode pour voir la plage.")
+                else:
+                    self.range_var.set(
+                        f"Épisodes disponibles : {first} à "
+                        f"{first + analysis.episode_count - 1} "
+                        f"({analysis.episode_count} épisodes)")
+                return
+
+            first = self._int_or_none(self.first_var.get())
+            last = self._int_or_none(self.last_var.get())
+            if first is None or last is None:
+                self.range_var.set(
+                    "Tape les numéros du premier et du dernier épisode "
+                    "pour voir la plage.")
+            elif first > last:
+                self.range_var.set(
+                    f"[!] Premier épisode ({first}) supérieur "
+                    f"au dernier ({last}).")
+            else:
+                self.range_var.set(
+                    f"Épisodes disponibles : {first} à {last} "
+                    f"({last - first + 1} épisodes)")
 
         def resolve_dest(self):
             raw = self.dest_var.get().strip() or "épisodes"
@@ -732,15 +784,20 @@ def run_cli(args):
             print(f"\n{analysis.episode_count} épisode(s) trouvés dans les listes.")
             first = int(input("Numéro de début : "))
             episode_numbers = resolve_episode_numbers(analysis, first=first)
+            print(f"Numérotation : {first} à {episode_numbers[-1]} "
+                  f"({len(episode_numbers)} épisodes)")
         else:
             first = int(input("Numéro de début : "))
             last = int(input("Numéro de fin : "))
             episode_numbers = resolve_episode_numbers(analysis, first=first, last=last)
+            print(f"Numérotation : {first} à {last} "
+                  f"({len(episode_numbers)} épisodes)")
     except ValueError as exc:
         sys.exit(f"Numérotation invalide : {exc}")
 
-    print("\nÉpisodes disponibles :")
-    print(", ".join(str(n) for n in episode_numbers))
+    print(f"\nÉpisodes disponibles : {min(episode_numbers)} à {max(episode_numbers)} "
+          f"({len(episode_numbers)} épisodes)")
+    print("Détail :", ", ".join(str(n) for n in episode_numbers))
 
     selection = args.episodes or input("\nQuels épisodes télécharger ? ")
     try:
