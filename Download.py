@@ -567,7 +567,7 @@ def run_gui(cmd_base):
                 return
             self.set_busy(True)
             self.info_var.set("Analyse de la page en cours…")
-            threading.Thread(target=self._analyse_worker, args=(url,),
+            threading.Thread(target=self._analyse_worker, args=(source,),
                              daemon=True).start()
 
         def _analyse_worker(self, source):
