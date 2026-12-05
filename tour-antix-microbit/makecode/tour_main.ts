@@ -7,13 +7,23 @@
 // Role :
 //  - Relais sur P1 = bouton power de la tour (impulsion 1 s = allumer,
 //    appui maintenu 6 s = forcer l'extinction)
-//  - Radio avec le micro:bit "TELECOMMANDE" branche au PC
-//  - Lien USB serie avec le daemon Python de la tour (115200 bauds)
+//  - Radio avec le micro:bit "TELECOMMANDE" branche au PC, vitesse
+//    d'envoi ADAPTATIVE (delais ajustes selon le taux d'echec)
+//  - Lien USB serie avec le daemon Python de la tour (115200 bauds) :
+//    "@ALIVE", "@TIME|date|heure", "@STATS|cpu|ram|t1|t2|uptime"
 //  - Detection de fin de demarrage : envoie "@BOOT?" en USB toutes les
 //    2 s jusqu'a ce que le daemon reponde "@ALIVE"
-//  - Affichage du statut sur un LCD I2C 16x2
+//  - LCD I2C 16x2 :
+//      * Accueil : etat PC ("PC allume", "PC eteint", en cours
+//        d'allumage), heure, CPU / RAM, qualite radio, taches
+//      * Options rapides (bouton A ou B) : voir les taches, allumer le
+//        PC, eteindre le PC (confirmation), infos supplementaires
+//        (temperatures, qualite connexion, uptime, details taches)
+//      * Retroeclairage eteint apres 5 min ; un appui sur A, B ou le
+//        logo le rallume
 //  - Planificateur : allume la tour a l'heure demandee puis envoie la
 //    commande au daemon
+// Boutons : A = suivant (menu / infos), B = valider, logo = reveil.
 // =====================================================================
 
 // ------------------------------ Reglages ------------------------------
@@ -24,9 +34,17 @@ let TPS_ALLUMAGE = 1000       // impulsion pour allumer (ms)
 let TPS_FORCAGE = 6000        // appui maintenu pour forcer l'extinction (ms)
 let NB_TACHES = 10
 let FRAG = 9                  // caracteres utiles par paquet radio
-let DELAI_INTER_FRAG = 12     // pause entre deux fragments (ms)
-let ATTENTE_ACK = 350         // attente d'un accusé de reception (ms)
-let TENTATIVES = 4            // nb de retransmissions d'un message
+let DELAI_ECRAN = 300000      // extinction du retroeclairage (5 min)
+
+// Vitesse radio adaptative (limites et valeurs de depart) :
+let FRAG_PAUSE = 12           // pause entre deux fragments (ms)
+let FRAG_PAUSE_MIN = 4
+let FRAG_PAUSE_MAX = 40
+let ATTENTE_ACK = 350         // attente d'un accuse de reception (ms)
+let ATTENTE_ACK_MIN = 100
+let ATTENTE_ACK_MAX = 700
+let TENTATIVES = 4
+
 let SEUIL_VIVANT = 45000      // sans nouvelle du daemon depuis autant de ms => OFF
 
 // ------------------------------ Etat ----------------------------------
@@ -40,6 +58,7 @@ let rxParts: string[] = []
 let rxSeen: boolean[] = []
 let fileSortie: string[] = []
 let compteurRadio = 0
+let radioQual = 100           // taux de succes des envois (moyenne glissante)
 let dernierSigneVie = 0
 let enBoot = false
 let echeanceBoot = 0
@@ -57,9 +76,29 @@ for (let i = 0; i < NB_TACHES; i++) {
     fait.push(false)
 }
 
+// Stats systeme envoyees par le daemon (PC allume uniquement)
+let cpuVal = 0
+let ramVal = 0
+let temp1Val = 0
+let temp2Val = 0
+let uptimeMin = 0
+
+// Ecran : modes
+let MODE_ACCUEIL = 0
+let MODE_MENU = 1
+let MODE_TACHES = 2
+let MODE_INFOS = 3
+let modeEcran = 0
+let modeFin = 0
+let menuIndex = 0
+let pageAccueil = 0
+let pageAccueilFin = 0
+let pageInfo = 0
+let confirmFin = 0
+let derniereActivite = 0
+let menuItems = ["Fermer", "Voir les taches", "Allumer le PC", "Eteindre le PC", "Infos supp."]
+
 // ------------------------------ Outils texte ---------------------------
-// Remplace substring/substr (comportement variable selon les versions
-// de MakeCode) par des fonctions basees sur charAt.
 function partie(s: string, debut: number, lon: number): string {
     let r = ""
     for (let i = 0; i < lon; i++) {
@@ -89,9 +128,6 @@ function pad16(s: string): string {
 }
 
 // ------------------------------ Horloge --------------------------------
-// L'horloge est synchronisee par le daemon (USB) ou par le PC (radio),
-// puis derivee de input.runningTime(). Le micro:bit de la tour doit
-// donc rester alimente (pack pile sur la prise JST) pour garder l'heure.
 function joursCivils(y: number, m: number, d: number): number {
     let yy = y
     if (m <= 2) yy -= 1
@@ -161,6 +197,15 @@ function tacheCourte(e: number): string {
     let sj = ((e % 86400) + 86400) % 86400
     return pad2(c[1]) + "-" + pad2(c[2]) + " " + pad2(Math.floor(sj / 3600)) + ":" + pad2(Math.floor((sj % 3600) / 60))
 }
+function uptimeTexte(): string {
+    if (uptimeMin <= 0) return "-"
+    let j = Math.floor(uptimeMin / 1440)
+    let h = Math.floor((uptimeMin % 1440) / 60)
+    let m = uptimeMin % 60
+    if (j > 0) return j + "j " + pad2(h) + "h"
+    if (h > 0) return h + "h " + pad2(m) + "m"
+    return m + "m"
+}
 
 // ------------------------------ Etat tour ------------------------------
 function etatTour(): string {
@@ -177,51 +222,123 @@ function prochaineTache(): number {
     if (best >= 0 && e > 0 && best < e) return -1
     return best
 }
+function nbTachesEnAttente(): number {
+    let e = maintenant()
+    let n = 0
+    for (let i = 0; i < NB_TACHES; i++) {
+        if (datesTaches[i] >= 0 && !fait[i] && (e == 0 || datesTaches[i] >= e)) n++
+    }
+    return n
+}
 
 // ------------------------------ LCD ------------------------------------
 function afficherTemporaire(msg: string, ms: number) {
     msgTemp = msg
     msgTempFin = input.runningTime() + ms
 }
-function majLCD() {
-    let l1 = "Tour:" + etatTour() + " " + heureCourte()
-    let l2 = ""
-    if (input.runningTime() < msgTempFin) {
-        l2 = msgTemp
-    } else {
+function reveillerEcran() {
+    derniereActivite = input.runningTime()
+    I2C_LCD1602.BacklightOn()
+}
+function ligneAccueil1(): string {
+    let etat = etatTour()
+    if (etat == "ON") return "PC allume " + heureCourte()
+    if (etat == "BOOT") return "En cours"
+    return "PC eteint " + heureCourte()
+}
+function ligneAccueil2(): string {
+    let etat = etatTour()
+    if (etat == "BOOT") return "d'allumage..."
+    if (etat != "ON") {
         let t = prochaineTache()
-        let txt = "libre"
-        if (t >= 0) txt = tacheCourte(t)
-        l2 = "R:" + pad2(compteurRadio % 100) + " " + txt
+        if (t >= 0) return "Proch.: " + tacheCourte(t)
+        return "R:" + pad2(compteurRadio % 100) + " taches:" + nbTachesEnAttente()
     }
+    if (pageAccueil == 0) {
+        return "CPU:" + cpuVal + "% RAM:" + ramVal + "%"
+    }
+    let t = prochaineTache()
+    let nbT = nbTachesEnAttente()
+    if (t >= 0) return "Tache " + tacheCourte(t)
+    return "Radio:" + radioQual + "% T:" + nbT
+}
+function majLCD() {
+    if (modeEcran == MODE_MENU) {
+        let item = menuItems[menuIndex]
+        if (menuIndex == 3 && input.runningTime() < confirmFin) item = "Confirmer : B"
+        I2C_LCD1602.ShowString(pad16("Options rapides"), 0, 0)
+        I2C_LCD1602.ShowString(pad16("> " + item), 0, 1)
+        return
+    }
+    if (modeEcran == MODE_TACHES) {
+        let t = prochaineTache()
+        I2C_LCD1602.ShowString(pad16("Taches en att:" + nbTachesEnAttente()), 0, 0)
+        I2C_LCD1602.ShowString(pad16(t >= 0 ? "1re: " + tacheCourte(t) : "Aucune tache"), 0, 1)
+        return
+    }
+    if (modeEcran == MODE_INFOS) {
+        if (pageInfo == 0) {
+            I2C_LCD1602.ShowString(pad16("CPU:" + cpuVal + "% RAM:" + ramVal + "%"), 0, 0)
+            I2C_LCD1602.ShowString(pad16("Uptime " + uptimeTexte()), 0, 1)
+        } else if (pageInfo == 1) {
+            I2C_LCD1602.ShowString(pad16(temp1Val > 0 ? "Temp 1: " + temp1Val + " C" : "Temp 1: n/a"), 0, 0)
+            I2C_LCD1602.ShowString(pad16(temp2Val > 0 ? "Temp 2: " + temp2Val + " C" : "Temp 2: n/a"), 0, 1)
+        } else {
+            I2C_LCD1602.ShowString(pad16("Connexion radio:"), 0, 0)
+            I2C_LCD1602.ShowString(pad16(radioQual + "%  recus:" + compteurRadio), 0, 1)
+        }
+        return
+    }
+    // MODE_ACCUEIL (avec messages temporaires comme ALLUMAGE...)
+    let l1 = ligneAccueil1()
+    let l2 = ligneAccueil2()
+    if (input.runningTime() < msgTempFin) l2 = msgTemp
     I2C_LCD1602.ShowString(pad16(l1), 0, 0)
     I2C_LCD1602.ShowString(pad16(l2), 0, 1)
 }
 
 // ------------------------------ Radio fiable ---------------------------
-// Transport avec fragments + accusés de reception + retransmissions.
+// Transport avec fragments + accuses de reception + retransmissions.
 // Tour -> telecommande : paquets "D|iii|ss|donnees", accuse "A|iii"
 // Telecommande -> tour : paquets "E|iii|ss|donnees", accuse "B|iii"
+// La vitesse est adaptative : en cas d'echecs (pertes radio) les delais
+// augmentent, si tout se passe bien ils se resserrent.
+function ajusterVitesse(ok: boolean) {
+    if (ok) {
+        radioQual = Math.floor((radioQual * 9 + 10) / 10)
+        FRAG_PAUSE = Math.max(FRAG_PAUSE_MIN, FRAG_PAUSE - 2)
+        ATTENTE_ACK = Math.max(ATTENTE_ACK_MIN, ATTENTE_ACK - 30)
+    } else {
+        radioQual = Math.floor((radioQual * 9) / 10)
+        FRAG_PAUSE = Math.min(FRAG_PAUSE_MAX, FRAG_PAUSE + 5)
+        ATTENTE_ACK = Math.min(ATTENTE_ACK_MAX, ATTENTE_ACK + 100)
+    }
+}
 function envoyerMessage(payload: string): boolean {
     txId = (txId + 1) % 1000
     let id = txId
     let nb = Math.floor((payload.length + FRAG - 1) / FRAG)
     if (nb == 0) nb = 1
+    let ok = false
     for (let essai = 0; essai < TENTATIVES; essai++) {
         ackRecu = false
         for (let i = 0; i < nb; i++) {
             let morceau = partie(payload, i * FRAG, FRAG)
             radio.sendString("D|" + pad3(id) + "|" + pad2(i) + "|" + morceau)
-            basic.pause(DELAI_INTER_FRAG)
+            basic.pause(FRAG_PAUSE)
         }
         let att = 0
         while (!ackRecu && att < ATTENTE_ACK) {
             basic.pause(10)
             att += 10
         }
-        if (ackRecu) return true
+        if (ackRecu) {
+            ok = true
+            break
+        }
     }
-    return false
+    ajusterVitesse(ok)
+    return ok
 }
 function repondre(msg: string) {
     fileSortie.push(msg)
@@ -269,8 +386,6 @@ function recevoirPaquet(p: string) {
 }
 
 // ------------------------------ Liaison USB ----------------------------
-// Le daemon parle en lignes : "@ALIVE", "@TIME|date|heure", "@BYE" ou
-// des commandes applicatives (LIST, EXEC, READ...).
 serial.onDataReceived(serial.delimiters(Delimiters.NewLine), function () {
     let ligne = serial.readLine()
     if (ligne.length == 0) return
@@ -301,6 +416,16 @@ function gererLigneSysteme(l: string) {
         dernierSigneVie = input.runningTime()
         let p = l.split("|")
         if (p.length >= 3) reglerHorloge(p[1], p[2])
+    } else if (partie(l, 0, 7) == "@STATS|") {
+        dernierSigneVie = input.runningTime()
+        let p = l.split("|")
+        if (p.length >= 6) {
+            cpuVal = parseInt(p[1])
+            ramVal = parseInt(p[2])
+            temp1Val = parseInt(p[3])
+            temp2Val = parseInt(p[4])
+            uptimeMin = parseInt(p[5])
+        }
     }
 }
 
@@ -386,6 +511,79 @@ function appuyerBouton(ms: number) {
     })
 }
 
+// ------------------------------ Options rapides ------------------------
+function ouvrirMenu() {
+    modeEcran = MODE_MENU
+    menuIndex = 0
+    confirmFin = 0
+    modeFin = input.runningTime() + 30000
+}
+function validerMenu() {
+    if (menuIndex == 0) {
+        modeEcran = MODE_ACCUEIL
+    } else if (menuIndex == 1) {
+        modeEcran = MODE_TACHES
+        modeFin = input.runningTime() + 10000
+    } else if (menuIndex == 2) {
+        modeEcran = MODE_ACCUEIL
+        appuyerBouton(TPS_ALLUMAGE)
+    } else if (menuIndex == 3) {
+        if (input.runningTime() < confirmFin) {
+            confirmFin = 0
+            modeEcran = MODE_ACCUEIL
+            appuyerBouton(TPS_FORCAGE)
+        } else {
+            confirmFin = input.runningTime() + 5000
+            modeFin = input.runningTime() + 30000
+        }
+    } else if (menuIndex == 4) {
+        modeEcran = MODE_INFOS
+        pageInfo = 0
+        modeFin = input.runningTime() + 20000
+    }
+    majLCD()
+}
+function boutonAppuye() {
+    let ecranEteint = input.runningTime() - derniereActivite > DELAI_ECRAN
+    reveillerEcran()
+    return !ecranEteint
+}
+input.onButtonPressed(Button.A, function () {
+    if (!boutonAppuye()) {
+        majLCD()
+        return
+    }
+    if (modeEcran == MODE_ACCUEIL) {
+        ouvrirMenu()
+    } else if (modeEcran == MODE_MENU) {
+        menuIndex = (menuIndex + 1) % menuItems.length
+        confirmFin = 0
+        modeFin = input.runningTime() + 30000
+    } else if (modeEcran == MODE_INFOS) {
+        pageInfo = (pageInfo + 1) % 3
+        modeFin = input.runningTime() + 20000
+    }
+    majLCD()
+})
+input.onButtonPressed(Button.B, function () {
+    if (!boutonAppuye()) {
+        majLCD()
+        return
+    }
+    if (modeEcran == MODE_ACCUEIL) {
+        ouvrirMenu()
+    } else if (modeEcran == MODE_MENU) {
+        validerMenu()
+    } else {
+        modeEcran = MODE_MENU
+        modeFin = input.runningTime() + 30000
+    }
+    majLCD()
+})
+input.onLogoEvent(TouchTargetEvent.Touched, function () {
+    reveillerEcran()
+})
+
 // ------------------------------ Planificateur --------------------------
 function executerTache(cmd: string) {
     afficherTemporaire("TACHE:" + partie(cmd, 0, 10), 8000)
@@ -450,12 +648,20 @@ control.inBackground(function () {
     }
 })
 
-// ------------------------------ Boutons physiques (test) ---------------
-input.onButtonPressed(Button.A, function () {
-    appuyerBouton(TPS_ALLUMAGE)
-})
-input.onButtonPressed(Button.B, function () {
-    appuyerBouton(TPS_FORCAGE)
+// ------------------------------ Boucle ecran ---------------------------
+basic.forever(function () {
+    if (modeEcran != MODE_ACCUEIL && input.runningTime() > modeFin) {
+        modeEcran = MODE_ACCUEIL
+    }
+    if (input.runningTime() > pageAccueilFin) {
+        pageAccueil = 1 - pageAccueil
+        pageAccueilFin = input.runningTime() + 5000
+    }
+    if (input.runningTime() - derniereActivite > DELAI_ECRAN) {
+        I2C_LCD1602.BacklightOff()
+    }
+    majLCD()
+    basic.pause(1000)
 })
 
 // ------------------------------ Demarrage ------------------------------
@@ -467,7 +673,4 @@ I2C_LCD1602.LcdInit(0)
 I2C_LCD1602.BacklightOn()
 I2C_LCD1602.ShowString(pad16("micro:bit TOUR"), 0, 0)
 I2C_LCD1602.ShowString(pad16("pret"), 0, 1)
-basic.forever(function () {
-    majLCD()
-    basic.pause(1000)
-})
+derniereActivite = input.runningTime()

@@ -11,7 +11,14 @@ Pilotez votre **tour antiX** à distance depuis un PC **Windows** ou **Linux Min
 - **Extinction forcée** : le relais maintient le bouton 6 secondes
 - **Détection de fin de démarrage** : la micro:bit de la tour sollicite l'USB
   (`@BOOT?` toutes les 2 s) jusqu'à ce que le daemon réponde `@ALIVE`
-- **Écran LCD I2C 16×2** sur la tour : état, heure, prochaine tâche
+- **Écran LCD I2C 16×2** sur la tour :
+  - Accueil : `PC allumé` / `PC éteint` / `En cours d'allumage`, heure,
+    CPU %, RAM %, qualité de la connexion radio, prochaine tâche
+  - **Options rapides** (boutons) : voir les tâches programmées, allumer le
+    PC, éteindre le PC (avec confirmation), infos supplémentaires
+    (températures, uptime, détails radio)
+  - Rétroéclairage éteint automatiquement après **5 min** ; un appui sur un
+    bouton ou le logo le rallume
 - **Tâches planifiées** : « allume-toi ce jour à cette heure et lance cette
   commande ». C'est la micro:bit de la tour qui exécute la planification,
   même si le PC est éteint (il faut que la micro:bit reste alimentée,
@@ -34,8 +41,8 @@ Pilotez votre **tour antiX** à distance depuis un PC **Windows** ou **Linux Min
  PC Windows/Mint                         Tour antiX
 +------------------+   USB    +-----------+  radio  +-----------+  USB   +-------------+
 | controleur_tour  |----------| micro:bit |~~~~~~~~~| micro:bit |--------| daemon.py   |
-| (Python/tkinter) |  série   |TELECOMMANDE| 433 MHz?|   TOUR    |  série | (Python)    |
-+------------------+          +-----------+ 2.4GHz  +-----+-----+        +-------------+
+| (Python/tkinter) |  série   |TELECOMMANDE| 2.4GHz |   TOUR    |  série | (Python)    |
++------------------+          +-----------+         +-----+-----+        +-------------+
                                                               | relais P1
                                                         bouton power de la tour
                                                               + LCD I2C 16x2
@@ -43,9 +50,13 @@ Pilotez votre **tour antiX** à distance depuis un PC **Windows** ou **Linux Min
 
 La radio micro:bit est en 2,4 GHz. Chaque message est **fragmenté, numéroté et
 accompagné d'un accusé de réception** avec retransmissions : les pertes radio
-sont donc corrigées, mais le débit reste modeste (comptez quelques centaines
-d'octets par seconde). Parfait pour des commandes, du terminal et des petits
-fichiers ; évitez de transférer des fichiers de plusieurs Mo.
+sont donc corrigées, et la **vitesse d'envoi est adaptative** — les petites
+pauses entre fragments et l'attente d'accusé se resserrent quand la liaison est
+bonne, et s'élargissent dès que des pertes apparaissent (la qualité obtenue est
+affichée sur le LCD et dans les infos supplémentaires). Le débit reste modeste
+(comptez quelques centaines d'octets par seconde) : parfait pour des commandes,
+du terminal et des petits fichiers ; évitez de transférer des fichiers de
+plusieurs Mo.
 
 ## 1. Préparer les micro:bits (MakeCode)
 
@@ -74,10 +85,8 @@ Réglages utiles en tête de `tour_main.ts` :
 | `TPS_ALLUMAGE` | `1000` ms | Impulsion pour allumer |
 | `TPS_FORCAGE` | `6000` ms | Appui maintenu pour forcer l'extinction |
 | `NB_TACHES` | `10` | Nombre de tâches planifiées mémorisées |
-
-Sur la micro:bit de la tour : bouton **A** = test allumage, bouton **B** =
-test extinction forcée. Sur la micro:bit télécommande : bouton **A** =
-demande d'état.
+| `DELAI_ECRAN` | `300000` ms | Extinction du rétroéclairage du LCD |
+| `FRAG_PAUSE_MIN/MAX`, `ATTENTE_ACK_MIN/MAX` | 4/40, 100/700 ms | Bornes de la vitesse radio adaptative |
 
 ## 2. Installer le daemon sur la tour (antiX)
 
@@ -90,8 +99,9 @@ python3 ~/tour/daemon.py          # essai manuel
 ```
 
 Le daemon détecte tout seul le port du micro:bit (`/dev/ttyACM*`,
-`/dev/ttyUSB*`), signale sa vie (`@ALIVE`) et synchro­nise l'horloge de la
-micro:bit. Journal : `~/tour_daemon.log`.
+`/dev/ttyUSB*`), signale sa vie (`@ALIVE`), synchronise l'horloge de la
+micro:bit et lui envoie toutes les 15 s les **statistiques système** (CPU,
+RAM, températures, uptime) pour l'affichage LCD. Journal : `~/tour_daemon.log`.
 
 Pour qu'il se lance **tout seul au démarrage**, suivez
 [GUIDE-AUTOSTART-ANTIX.md](GUIDE-AUTOSTART-ANTIX.md).
@@ -119,9 +129,32 @@ python pc/controleur_tour.py
 
 ## 4. Utilisation
 
-- **Allumer** : bouton *Allumer* → impulsion 1 s sur le bouton power. La
-  micro:bit détecte automatiquement la fin du démarrage (elle « sonde »
-  l'USB jusqu'à ce que le daemon réponde) et le LCD passe à `Tour:ON`.
+### Écran de la micro:bit de la tour
+
+- **Accueil** (alterne toutes les 5 s quand le PC est allumé) :
+  - `PC allume 18:23` + `CPU:23% RAM:54%`
+  - `PC allume 18:23` + qualité radio / prochaine tâche
+  - PC éteint : `PC eteint` + heure + prochaine tâche
+  - démarrage en cours : `En cours` / `d'allumage...`
+- **Options rapides** : bouton **A** ouvre le menu, **A** = item suivant,
+  **B** = valider :
+  1. *Fermer* — retour à l'accueil
+  2. *Voir les tâches* — nombre de tâches en attente + la première (10 s)
+  3. *Allumer le PC* — impulsion 1 s sur le bouton power
+  4. *Éteindre le PC* — appui de 6 s, **demande une confirmation** (B une
+     2ᵉ fois dans les 5 s)
+  5. *Infos supp.* — CPU/RAM/uptime, températures, qualité de connexion
+     radio et nombre de paquets reçus (A = page suivante, B = retour)
+- Le **logo touché** (ou n'importe quel bouton) rallume le rétroéclairage,
+  qui s'éteint tout seul après 5 min. Le menu se referme tout seul après
+  30 s (20 s pour les infos).
+- Les textes du LCD sont sans accents (jeu de caractères de l'écran).
+
+### Depuis le PC
+
+- **Allumer / éteindre depuis le PC** : boutons de l'onglet *Alimentation*.
+  La micro:bit détecte automatiquement la fin du démarrage (elle « sonde »
+  l'USB jusqu'à ce que le daemon réponde) et le LCD passe à `PC allume`.
 - **Forcer l'extinction** : appui simulé de 6 s (perte de données possible).
 - **Arrêt propre** : commande logicielle envoyée au daemon (voir le guide
   d'autostart pour les droits `sudo poweroff` éventuels).

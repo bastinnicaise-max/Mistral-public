@@ -8,7 +8,8 @@ au micro:bit "TELECOMMANDE" branche au PC.
 
 Protocole (lignes terminees par \n) :
   micro:bit -> daemon : "@BOOT?" (sonde de demarrage) ou commandes du PC
-  daemon  -> micro:bit : "@ALIVE", "@TIME|AAAA-MM-JJ|HH:MM:SS", "@BYE"
+  daemon  -> micro:bit : "@ALIVE", "@TIME|AAAA-MM-JJ|HH:MM:SS", "@BYE",
+                         "@STATS|cpu|ram|t1|t2|uptime" (affichage LCD)
   commandes du PC (relayed par le micro:bit) :
     PING                      -> OK|PONG
     INFO                      -> OK|INFO|hostname|cwd
@@ -245,8 +246,60 @@ def traiter(ser, ligne):
         envoyer(ser, "ERR|%s|%s" % (op, echapper(e)))
 
 
+def lire_stats():
+    """Renvoie une ligne @STATS|cpu|ram|t1|t2|uptime_minutes pour le LCD."""
+    cpu = ram = up_min = 0
+    temps = []
+    try:
+        with open("/proc/uptime") as f:
+            up_min = int(float(f.read().split()[0]) // 60)
+    except Exception:
+        pass
+    try:
+        mem = {}
+        with open("/proc/meminfo") as f:
+            for l in f:
+                if ":" in l:
+                    k, v = l.split(":", 1)
+                    mem[k] = int(v.strip().split()[0])
+        total = mem.get("MemTotal", 0)
+        dispo = mem.get("MemAvailable", mem.get("MemFree", 0))
+        if total > 0:
+            ram = int(round(100.0 * (total - dispo) / total))
+    except Exception:
+        pass
+    try:
+        with open("/proc/stat") as f:
+            l1 = f.readline()
+        time.sleep(0.2)
+        with open("/proc/stat") as f:
+            l2 = f.readline()
+        v1 = [int(x) for x in l1.split()[1:8]]
+        v2 = [int(x) for x in l2.split()[1:8]]
+        d = [b - a for a, b in zip(v1, v2)]
+        tot = sum(d)
+        if tot > 0:
+            cpu = int(round(100.0 * (tot - d[3] - d[4]) / tot))
+    except Exception:
+        pass
+    try:
+        zones = sorted(glob.glob("/sys/class/thermal/thermal_zone*/temp"))
+        for z in zones[:2]:
+            try:
+                with open(z) as f:
+                    temps.append(float(f.read().strip()) / 1000.0)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    while len(temps) < 2:
+        temps.append(0.0)
+    return "@STATS|%d|%d|%.1f|%.1f|%d" % (cpu, ram, temps[0], temps[1], up_min)
+
+
 def batteur_de_coeur(ser):
-    """Signale la vie du daemon au micro:bit (fin de demarrage + heure)."""
+    """Signale la vie du daemon au micro:bit (fin de demarrage, heure,
+    statistiques systeme pour le LCD)."""
     debut = time.time()
     while not arret_demande.is_set():
         try:
@@ -256,6 +309,7 @@ def batteur_de_coeur(ser):
             else:
                 envoyer(ser, "@TIME|%s|%s" % (
                     time.strftime("%Y-%m-%d"), time.strftime("%H:%M:%S")))
+                envoyer(ser, lire_stats())
                 time.sleep(15)
         except Exception:
             return

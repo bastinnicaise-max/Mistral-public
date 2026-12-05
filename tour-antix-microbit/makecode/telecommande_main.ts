@@ -5,7 +5,8 @@
 // ---------------------------------------------------------------------
 // Role : pont transparent entre le port USB (le programme Python du PC
 // parle ici, 115200 bauds) et la radio vers le micro:bit de la tour.
-// Transport fiable : fragments + accusés de reception + retransmissions.
+// Transport fiable : fragments + accusés de reception + retransmissions,
+// avec vitesse ADAPTATIVE (delais ajustes selon le taux d'echec).
 //   PC -> tour : lignes serie -> paquets "E|iii|ss|donnees" (accuse "B|iii")
 //   tour -> PC : paquets "D|iii|ss|donnees" (accuse "A|iii") -> lignes serie
 // =====================================================================
@@ -13,8 +14,14 @@
 // ------------------------------ Reglages ------------------------------
 let GROUPE_RADIO = 7          // identique sur les deux micro:bits
 let FRAG = 9
-let DELAI_INTER_FRAG = 12
-let ATTENTE_ACK = 350
+
+// Vitesse radio adaptative (limites et valeurs de depart) :
+let FRAG_PAUSE = 12           // pause entre deux fragments (ms)
+let FRAG_PAUSE_MIN = 4
+let FRAG_PAUSE_MAX = 40
+let ATTENTE_ACK = 350         // attente d'un accuse de reception (ms)
+let ATTENTE_ACK_MIN = 100
+let ATTENTE_ACK_MAX = 700
 let TENTATIVES = 4
 
 // ------------------------------ Etat ----------------------------------
@@ -54,26 +61,42 @@ function pad3(n: number): string {
 }
 
 // ------------------------------ Transport radio ------------------------
+// Vitesse adaptative : en cas d'echecs (pertes radio) les delais
+// augmentent, si tout se passe bien ils se resserrent.
+function ajusterVitesse(ok: boolean) {
+    if (ok) {
+        FRAG_PAUSE = Math.max(FRAG_PAUSE_MIN, FRAG_PAUSE - 2)
+        ATTENTE_ACK = Math.max(ATTENTE_ACK_MIN, ATTENTE_ACK - 30)
+    } else {
+        FRAG_PAUSE = Math.min(FRAG_PAUSE_MAX, FRAG_PAUSE + 5)
+        ATTENTE_ACK = Math.min(ATTENTE_ACK_MAX, ATTENTE_ACK + 100)
+    }
+}
 function envoyerMessage(payload: string): boolean {
     txId = (txId + 1) % 1000
     let id = txId
     let nb = Math.floor((payload.length + FRAG - 1) / FRAG)
     if (nb == 0) nb = 1
+    let ok = false
     for (let essai = 0; essai < TENTATIVES; essai++) {
         ackRecu = false
         for (let i = 0; i < nb; i++) {
             let morceau = partie(payload, i * FRAG, FRAG)
             radio.sendString("E|" + pad3(id) + "|" + pad2(i) + "|" + morceau)
-            basic.pause(DELAI_INTER_FRAG)
+            basic.pause(FRAG_PAUSE)
         }
         let att = 0
         while (!ackRecu && att < ATTENTE_ACK) {
             basic.pause(10)
             att += 10
         }
-        if (ackRecu) return true
+        if (ackRecu) {
+            ok = true
+            break
+        }
     }
-    return false
+    ajusterVitesse(ok)
+    return ok
 }
 radio.onReceivedString(function (paquet: string) {
     if (paquet.length == 5 && partie(paquet, 0, 1) == "B") {

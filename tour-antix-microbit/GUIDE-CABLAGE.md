@@ -29,6 +29,9 @@ Carte mère (connecteur panneau avant)        micro:bit
 - **NO/COM** (contact sec) : à brancher **en parallèle** sur les deux broches
   du bouton power (peu importe le sens, c'est un simple contact).
 - **IN** : `P1` du micro:bit (le programme utilise `PIN_RELAIS = P1`).
+  Les boutons de la micro:bit servent au menu LCD (A = ouvrir/suivant,
+  B = valider) : pour tester le relais, ouvrez le menu avec A et choisissez
+  « Allumer le PC » ou « Eteindre le PC » (confirmation demandée).
 - **VCC/GND** du module relais : alimentés par la micro:bit. Si votre module
   n'est pas assez sensible en 3,3 V, alimentez-le en 5 V (broche USB d'un
   hub, ou sortie 5 V d'un chargeur) **en gardant la masse commune (GND) avec
@@ -57,9 +60,14 @@ SCL ─────────────────  broche 19 (SCL)
 Adresse : le programme utilise `I2C_LCD1602.LcdInit(0)` = **détection
 automatique** (39 pour PCF8574, 63 pour PCF8574A). Affichage :
 
-- Ligne 1 : `Tour:ON 18:23` (état + heure)
-- Ligne 2 : `R:xx MM-JJ HH:MM` (messages radio reçus + prochaine tâche), ou un
-  message temporaire (`ALLUMAGE...`, `TACHE:...`).
+- **Accueil** : état du PC (`PC allume`, `PC eteint`, `En cours` /
+  `d'allumage...`), heure, puis en alternance CPU % / RAM % et qualité radio
+  / prochaine tâche (les stats viennent du daemon toutes les 15 s).
+- **Options rapides** (bouton A) : voir les tâches, allumer / éteindre le PC
+  (avec confirmation), infos supplémentaires (températures, uptime,
+  connexion radio).
+- **Rétroéclairage** : éteint après 5 min, rallumé par un appui sur A, B ou
+  le logo (capacitif, sous la carte).
 
 ## 3. Alimentation de la micro:bit de la tour — IMPORTANT
 
@@ -98,7 +106,7 @@ temps : avec des piles neuves, la micro:bit tient plusieurs jours.
 | Symptôme | Piste |
 |---|---|
 | Le relais colle en permanence | Module à logique inversée → `RELAIS_INVERSE = true` |
-| L'allumage ne fait rien | Mauvaises broches NO/COM ; testez en court-circuitant les deux broches du connecteur avec un tournevis |
+| L'allumage ne fait rien | Mauvaises broches NO/COM ; testez en court-circuitant les deux broches du connecteur avec un tournevis, ou via le menu (A → Allumer le PC) |
 | LCD vide | Réglage du potentiomètre de contraste à l'arrière du module ; vérifiez SDA/SCL |
 | LCD illisible en 3,3 V | Alimentez l'écran en 5 V (GND commun) |
 | La micro:bit de la tour s'éteint quand la tour est éteinte | Pas de piles / pas de chargeur → see section 3 |
