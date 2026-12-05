@@ -235,13 +235,36 @@ function nbTachesEnAttente(): number {
 // Le HD44780 doit etre re-initialise si son alimentation arrive apres
 // celle de la micro:bit ou apres un micro-coupure : on re-initialise
 // donc l'ecran periodiquement (toutes les 60 s) et a chaque reveil.
+// ATTENTION : plusieurs fibers (boucle d'affichage, boutons, relais,
+// serie, planificateur...) veulent ecrire sur l'ecran. Chaque sequence
+// de commandes contient des pauses : sans protection, deux sequences
+// s'entrelacent, le HD44780 se desynchronise et l'ecran se fige.
+// Toutes les operations LCD passent donc par un verrou.
 let compteurInit = 0
-function initLCD() {
+let lcdOccupe = false
+let ecranEnVeille = false
+function lcdVerrouiller() {
+    while (lcdOccupe) basic.pause(5)
+    lcdOccupe = true
+}
+function lcdLiberer() {
+    lcdOccupe = false
+}
+function initLCDInterne() {
     I2C_LCD1602.LcdInit(0)
-    I2C_LCD1602.BacklightOn()
+    if (ecranEnVeille) {
+        I2C_LCD1602.off()
+    } else {
+        I2C_LCD1602.BacklightOn()
+    }
     I2C_LCD1602.clear()
     basic.pause(2)
-    majLCD()
+    majLCDInterne()
+}
+function initLCD() {
+    lcdVerrouiller()
+    initLCDInterne()
+    lcdLiberer()
 }
 function afficherTemporaire(msg: string, ms: number) {
     msgTemp = msg
@@ -249,6 +272,7 @@ function afficherTemporaire(msg: string, ms: number) {
 }
 function reveillerEcran() {
     derniereActivite = input.runningTime()
+    ecranEnVeille = false
     initLCD()
 }
 function ligneAccueil1(): string {
@@ -273,7 +297,7 @@ function ligneAccueil2(): string {
     if (t >= 0) return "Tache " + tacheCourte(t)
     return "Radio:" + radioQual + "% T:" + nbT
 }
-function majLCD() {
+function majLCDInterne() {
     if (modeEcran == MODE_MENU) {
         let item = menuItems[menuIndex]
         if (menuIndex == 3 && input.runningTime() < confirmFin) item = "Confirmer : B"
@@ -306,6 +330,11 @@ function majLCD() {
     if (input.runningTime() < msgTempFin) l2 = msgTemp
     I2C_LCD1602.ShowString(pad16(l1), 0, 0)
     I2C_LCD1602.ShowString(pad16(l2), 0, 1)
+}
+function majLCD() {
+    lcdVerrouiller()
+    majLCDInterne()
+    lcdLiberer()
 }
 
 // ------------------------------ Radio fiable ---------------------------
@@ -742,7 +771,14 @@ basic.forever(function () {
         pageAccueilFin = input.runningTime() + 5000
     }
     if (input.runningTime() - derniereActivite > DELAI_ECRAN) {
-        I2C_LCD1602.BacklightOff()
+        if (!ecranEnVeille) {
+            ecranEnVeille = true
+            lcdVerrouiller()
+            I2C_LCD1602.BacklightOff()
+            lcdLiberer()
+        }
+    } else {
+        ecranEnVeille = false
     }
     compteurInit += 1
     if (compteurInit >= 60) {
