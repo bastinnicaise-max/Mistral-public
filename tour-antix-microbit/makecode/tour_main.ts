@@ -511,6 +511,10 @@ function appuyerBouton(ms: number) {
         pins.digitalWritePin(PIN_RELAIS, RELAIS_INVERSE ? 0 : 1)
         basic.pause(ms)
         pins.digitalWritePin(PIN_RELAIS, RELAIS_INVERSE ? 1 : 0)
+        // L'appel de courant du relais fait planter le LCD : on le
+        // re-initialise une seconde apres le relachement du relais.
+        basic.pause(1000)
+        initLCD()
         if (ms >= 5000) {
             dernierSigneVie = 0
             enBoot = false
@@ -603,6 +607,8 @@ function executerTache(cmd: string) {
         pins.digitalWritePin(PIN_RELAIS, RELAIS_INVERSE ? 0 : 1)
         basic.pause(TPS_ALLUMAGE)
         pins.digitalWritePin(PIN_RELAIS, RELAIS_INVERSE ? 1 : 0)
+        basic.pause(1000)
+        initLCD()
         enBoot = true
         echeanceBoot = input.runningTime() + 300000
         let attente = 0
