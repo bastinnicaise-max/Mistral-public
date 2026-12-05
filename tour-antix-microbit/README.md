@@ -28,8 +28,10 @@ Pilotez votre **tour antiX** à distance depuis un PC **Windows** ou **Linux Min
   5 minutes elle le laisse allumé et l'exécute, sinon elle l'éteint à nouveau
 - **Tâches planifiées** : « allume-toi ce jour à cette heure et lance cette
   commande ». C'est la micro:bit de la tour qui exécute la planification,
-  même si le PC est éteint (il faut que la micro:bit reste alimentée,
-  voir le guide de câblage)
+  même si le PC est éteint (il faut que la micro:bit reste alimentée
+  sur piles, voir le guide de câblage ; et si l'autre micro:bit est
+  injoignable, elle n'allume pas le PC et affiche
+  « Allumez le PC avant micro:bit »)
 
 ## Contenu du dossier
 
@@ -146,37 +148,79 @@ python pc/controleur_tour.py
   - perte de communication (daemon muet, sans extinction connue) :
     `PC ?` + heure — la micro:bit continue alors de solliciter l'USB
     toutes les 2 s jusqu'à retrouver le lien
-- **Options rapides** : bouton **A** ouvre le menu, **A** = item suivant,
-  **B** = valider :
+- **Options rapides** — navigation :
+  - **A** = suivant (item de menu suivant, page d'infos suivante)
+  - **B** = retour (accueil)
+  - **A + B en même temps** = valider (le combo est reconnu comme un seul
+    appui, fenêtre de 250 ms : fini les sélections déclenchées par erreur
+    quand on appuyait A puis B)
+  - depuis l'accueil, **A** (ou B, ou A+B) ouvre le menu :
   1. *Fermer* — retour à l'accueil
   2. *Voir les tâches* — nombre de tâches en attente + la première (10 s)
-  3. *Allumer le PC* — impulsion 1 s sur le bouton power
-  4. *Éteindre le PC* — appui de 6 s, **demande une confirmation** (B une
-     2ᵉ fois dans les 5 s)
+  3. *Allumer le PC* — danse USB complète (voir plus bas)
+  4. *Éteindre le PC* — appui de 6 s, **demande une confirmation**
+     (« Confirmer : A+B » pendant 6 s)
   5. *Infos supp.* — CPU/RAM/uptime, températures, qualité de connexion
      radio et nombre de paquets reçus (A = page suivante, B = retour)
 - Le **logo touché** (ou n'importe quel bouton) rallume le rétroéclairage,
   qui s'éteint tout seul après 5 min. Le menu se referme tout seul après
   30 s (20 s pour les infos).
+- Une seule boucle du programme accède au LCD et elle ne réécrit que les
+  caractères qui changent (ré-écriture complète seulement après un
+  `LcdInit`) : plus d'écran figé par des écritures concurrentes.
 - Les textes du LCD sont sans accents (jeu de caractères de l'écran).
+
+### Le problème USB et la « danse USB » (important)
+
+Un port USB d'un PC **éteint** ne fournit **que du courant** : la micro:bit
+s'allume mais ne se présente pas sur le bus (`lsblk` ne montre aucun `ttyACM`
+ni `ttyUSB`). Et quand on allume le PC ensuite, la micro:bit **reste
+invisible** : elle ne se présente pas toute seule, il faut la
+**ré-initialiser** pour que l'USB s'énumère.
+
+D'où la « danse USB » automatique :
+
+1. Au démarrage (ou avant une tâche, ou un allumage), si le daemon ne répond
+   pas, la micro:bit tente d'abord de joindre **l'autre micro:bit par radio**.
+2. **Radio injoignable** → elle ne fait rien et affiche
+   `Allumez le PC avant micro:bit` (les tâches planifiées suivent la même
+   règle : rien ne se lance sans l'autre micro:bit).
+3. **Radio OK** → elle lui confie son intention (la **mémoire**, valable
+   15 min) : `S` = synchronisation de l'heure, `A` = allumage manuel,
+   `T|cmd` = exécuter une tâche. Puis elle allume le PC (impulsion 1 s).
+4. Elle attend la fin du boot (35 s). Si le daemon répond, c'est fini.
+5. Sinon : elle interroge la mémoire par radio. Si la mémoire confirme
+   qu'elle était en train de booter, elle **ne rallume pas le PC** : elle se
+   ré-initialise (`control.reset`) après 5 s, et après chaque reset elle
+   retrouve son rôle grâce à la mémoire — jusqu'à ce que l'USB s'énumère
+   et que le daemon réponde. Ensuite elle finit ce qu'elle avait mémorisé
+   (synchro + arrêt du PC, ou exécution de la tâche).
+
+Le daemon (`daemon.py`) suit le mouvement : il réessaie la détection du port
+toutes les 5 s (le port n'existe pas tant que la micro:bit n'est pas
+énumérée) et rouvre le port série après plus de 25 s de silence (une
+ré-initialisation de la micro:bit rend l'ancien descripteur inutilisable).
 
 ### Mise à l'heure au démarrage de la micro:bit
 
-Au démarrage de la micro:bit de la tour (reflash, changement de piles, coupure
-d'alimentation...) :
+Au démarrage de la micro:bit de la tour (reflash, changement de piles,
+coupure d'alimentation...) :
 
 1. **PC déjà allumé** → elle n'y touche pas.
-2. **PC éteint** → elle l'allume juste pour se synchroniser : le daemon
-   envoie l'heure dans les secondes qui suivent son démarrage.
-3. Une fois l'heure reçue :
+2. **PC éteint, télécommande joignable** → danse USB ci-dessus (allumage
+   uniquement pour se synchroniser : le daemon envoie l'heure dès son
+   démarrage).
+3. **PC éteint, télécommande injoignable** → message
+   `Allumez le PC avant micro:bit`, rien d'autre.
+4. Une fois l'heure reçue :
    - une **tâche est prévue dans les 5 minutes** → le PC reste allumé et la
      tâche est exécutée à l'heure prévue ;
    - **sinon** → arrêt propre (`HALT`) ; si `poweroff` n'est pas autorisé
      (sudoers, voir GUIDE-AUTOSTART-ANTIX.md), la micro:bit force
      l'extinction au bout de 90 s.
 
-Le LCD affiche `SYNCHRO: ALLUMAGE`, `SYNCHRO OK`, puis `TACHE:...` le cas
-échéant.
+Le LCD affiche `Allumage du PC`, `Reinitialisation` / `micro:bit USB`
+(pendant la danse), `SYNCHRO OK`, puis `TACHE:...` le cas échéant.
 
 ### Depuis le PC
 

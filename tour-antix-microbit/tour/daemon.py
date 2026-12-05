@@ -46,6 +46,7 @@ BAUDS = 115200
 CHUNK = 128              # octets par transfert READ/WRITE
 LIM_LIGNES_EXEC = 400    # nb max de lignes renvoyees par EXEC
 LIM_LONGUEUR = 240       # longueur max d'une ligne de sortie EXEC
+SILENCE_MAX = 25         # silence USB (s) -> reouverture du port
 FICHIER_LOG = os.path.expanduser("~/tour_daemon.log")
 
 verrou_serial = threading.Lock()
@@ -327,11 +328,20 @@ def boucle(ser):
     t = threading.Thread(target=batteur_de_coeur, args=(ser,), daemon=True)
     t.start()
     journaliser("Daemon demarre sur la tour, en attente du micro:bit...")
+    dernier = time.time()
     try:
         while not arret_demande.is_set():
             brut = ser.readline()
             if not brut:
+                # La micro:bit se fait re-initialiser pendant la danse USB :
+                # son port serie disparait puis reapparait, et le descripteur
+                # ouvert devient inutilisable. Un silence trop long signe ce
+                # cas : on referme le port, main() le re-ouvrira tout seul.
+                if time.time() - dernier > SILENCE_MAX:
+                    journaliser("Silence USB > %d s : reouverture du port serie." % SILENCE_MAX)
+                    break
                 continue
+            dernier = time.time()
             ligne = brut.decode("utf-8", errors="replace").strip()
             if ligne:
                 journaliser("<< " + ligne[:120])
@@ -347,17 +357,25 @@ def boucle(ser):
 
 
 def main():
-    port = sys.argv[1] if len(sys.argv) > 1 else trouver_port()
-    if not port:
-        journaliser("Aucun port serie trouve (/dev/ttyACM*, /dev/ttyUSB*).")
-        sys.exit(1)
-    journaliser("Port serie utilise : %s" % port)
+    port_impose = sys.argv[1] if len(sys.argv) > 1 else None
+    # Le port /dev/ttyACM* n'existe que si la micro:bit est enumeree par
+    # le PC. Or un port USB d'un PC qui vient de s'allumer ne presente la
+    # micro:bit qu'apres sa re-initialisation : on n'abandonne JAMAIS,
+    # on reessaie la detection toutes les 5 s.
     while True:
+        port = port_impose or trouver_port()
+        if not port:
+            journaliser("Pas de micro:bit detectee (/dev/ttyACM*, /dev/ttyUSB*) ; nouvel essai dans 5 s...")
+            time.sleep(5)
+            continue
+        journaliser("Port serie utilise : %s" % port)
         try:
             ser = serial.Serial(port, BAUDS, timeout=1)
         except Exception as e:
             journaliser("Impossible d'ouvrir %s : %s" % (port, e))
             time.sleep(5)
+            if not port_impose:
+                port = None
             continue
         arret_demande.clear()
         boucle(ser)

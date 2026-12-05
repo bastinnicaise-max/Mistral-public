@@ -9,6 +9,15 @@
 // avec vitesse ADAPTATIVE (delais ajustes selon le taux d'echec).
 //   PC -> tour : lignes serie -> paquets "E|iii|ss|donnees" (accuse "B|iii")
 //   tour -> PC : paquets "D|iii|ss|donnees" (accuse "A|iii") -> lignes serie
+// MEMOIRE RADIO : quand le PC de la tour est eteint, son USB ne presente
+// pas la micro:bit (puissance seule). La micro:bit de la tour se fait
+// donc re-initialiser plusieurs fois pendant le boot ; pour ne pas
+// perdre le fil, elle confie ici son intention avant d'allumer le PC :
+//   @MEMSET|S|cmd / @MEMSET|A / @MEMSET|T|cmd -> @MEMOK
+//   @MEM?  -> @MEMOUI|type|cmd (memoire de moins de 15 min) ou @MEMNON
+//   @MEMCLR -> @MEMOK
+// Types : S = synchro de l'heure, A = allumage manuel, T = tache.
+// Ces messages sont traits ici et ne vont JAMAIS au port serie.
 // =====================================================================
 
 // ------------------------------ Reglages ------------------------------
@@ -35,6 +44,11 @@ let rxParts: string[] = []
 let rxSeen: boolean[] = []
 let fileSortie: string[] = []
 let pixelAllume = false
+let compteurRadio = 0
+let memoireQuand = 0
+let memoireType = ""
+let memoireCmd = ""
+let MEMOIRE_DUREE = 900000     // 15 min
 
 // ------------------------------ Outils texte ---------------------------
 function partie(s: string, debut: number, lon: number): string {
@@ -48,6 +62,14 @@ function partie(s: string, debut: number, lon: number): string {
 }
 function depuis(s: string, debut: number): string {
     return partie(s, debut, s.length)
+}
+function joindre(p: string[], debut: number): string {
+    let r = ""
+    for (let i = debut; i < p.length; i++) {
+        if (r.length > 0) r += "|"
+        r += p[i]
+    }
+    return r
 }
 function pad2(n: number): string {
     let s = "" + n
@@ -135,9 +157,41 @@ function recevoirPaquet(p: string) {
         lastDelivered = id
         rxId = -1
         radio.sendString("A|" + pad3(id))
-        serial.writeLine(complet)
-        clignote()
+        compteurRadio++
+        traiterMessageRecu(complet)
     }
+}
+function traiterMessageRecu(m: string) {
+    let p = m.split("|")
+    if (p[0] == "@MEMSET") {
+        memoireQuand = input.runningTime()
+        memoireType = p.length >= 2 ? p[1] : "S"
+        memoireCmd = joindre(p, 2)
+        fileSortie.push("@MEMOK")
+        return
+    }
+    if (p[0] == "@MEM?") {
+        if (memoireQuand > 0 && input.runningTime() - memoireQuand < MEMOIRE_DUREE) {
+            if (memoireCmd.length > 0) {
+                fileSortie.push("@MEMOUI|" + memoireType + "|" + memoireCmd)
+            } else {
+                fileSortie.push("@MEMOUI|" + memoireType)
+            }
+        } else {
+            memoireQuand = 0
+            fileSortie.push("@MEMNON")
+        }
+        return
+    }
+    if (p[0] == "@MEMCLR") {
+        memoireQuand = 0
+        memoireType = ""
+        memoireCmd = ""
+        fileSortie.push("@MEMOK")
+        return
+    }
+    serial.writeLine(m)
+    clignote()
 }
 function clignote() {
     pixelAllume = !pixelAllume
