@@ -1,0 +1,158 @@
+// =====================================================================
+// micro:bit "TELECOMMANDE"  -  branche en USB au PC (Windows / Mint)
+// A coller dans MakeCode (vue JavaScript) d'un projet micro:bit V2.
+// (pas d'extension necessaire)
+// ---------------------------------------------------------------------
+// Role : pont transparent entre le port USB (le programme Python du PC
+// parle ici, 115200 bauds) et la radio vers le micro:bit de la tour.
+// Transport fiable : fragments + accusés de reception + retransmissions.
+//   PC -> tour : lignes serie -> paquets "E|iii|ss|donnees" (accuse "B|iii")
+//   tour -> PC : paquets "D|iii|ss|donnees" (accuse "A|iii") -> lignes serie
+// =====================================================================
+
+// ------------------------------ Reglages ------------------------------
+let GROUPE_RADIO = 7          // identique sur les deux micro:bits
+let FRAG = 9
+let DELAI_INTER_FRAG = 12
+let ATTENTE_ACK = 350
+let TENTATIVES = 4
+
+// ------------------------------ Etat ----------------------------------
+let txId = 0
+let ackRecu = false
+let lastDelivered = -1
+let rxId = -1
+let rxCount = 0
+let rxMax = -1
+let rxParts: string[] = []
+let rxSeen: boolean[] = []
+let fileSortie: string[] = []
+let pixelAllume = false
+
+// ------------------------------ Outils texte ---------------------------
+function partie(s: string, debut: number, lon: number): string {
+    let r = ""
+    for (let i = 0; i < lon; i++) {
+        let c = s.charAt(debut + i)
+        if (c.length == 0) break
+        r += c
+    }
+    return r
+}
+function depuis(s: string, debut: number): string {
+    return partie(s, debut, s.length)
+}
+function pad2(n: number): string {
+    let s = "" + n
+    while (s.length < 2) s = "0" + s
+    return s
+}
+function pad3(n: number): string {
+    let s = "" + n
+    while (s.length < 3) s = "0" + s
+    return s
+}
+
+// ------------------------------ Transport radio ------------------------
+function envoyerMessage(payload: string): boolean {
+    txId = (txId + 1) % 1000
+    let id = txId
+    let nb = Math.floor((payload.length + FRAG - 1) / FRAG)
+    if (nb == 0) nb = 1
+    for (let essai = 0; essai < TENTATIVES; essai++) {
+        ackRecu = false
+        for (let i = 0; i < nb; i++) {
+            let morceau = partie(payload, i * FRAG, FRAG)
+            radio.sendString("E|" + pad3(id) + "|" + pad2(i) + "|" + morceau)
+            basic.pause(DELAI_INTER_FRAG)
+        }
+        let att = 0
+        while (!ackRecu && att < ATTENTE_ACK) {
+            basic.pause(10)
+            att += 10
+        }
+        if (ackRecu) return true
+    }
+    return false
+}
+radio.onReceivedString(function (paquet: string) {
+    if (paquet.length == 5 && partie(paquet, 0, 1) == "B") {
+        if (parseInt(depuis(paquet, 2)) == txId) ackRecu = true
+        return
+    }
+    if (paquet.length >= 9 && partie(paquet, 0, 1) == "D") {
+        recevoirPaquet(paquet)
+    }
+})
+function recevoirPaquet(p: string) {
+    let id = parseInt(partie(p, 2, 3))
+    let seq = parseInt(partie(p, 6, 2))
+    if (isNaN(id) || isNaN(seq) || seq >= 100) return
+    let data = depuis(p, 9)
+    if (id == lastDelivered) {
+        radio.sendString("A|" + pad3(id))
+        return
+    }
+    if (id != rxId) {
+        rxId = id
+        rxParts = []
+        rxSeen = []
+        rxCount = 0
+        rxMax = -1
+    }
+    if (!rxSeen[seq]) {
+        rxSeen[seq] = true
+        rxCount++
+    }
+    rxParts[seq] = data
+    if (seq > rxMax) rxMax = seq
+    if (rxCount == rxMax + 1) {
+        let complet = ""
+        for (let i = 0; i <= rxMax; i++) complet += rxParts[i]
+        lastDelivered = id
+        rxId = -1
+        radio.sendString("A|" + pad3(id))
+        serial.writeLine(complet)
+        clignote()
+    }
+}
+function clignote() {
+    pixelAllume = !pixelAllume
+    if (pixelAllume) {
+        led.plot(2, 2)
+    } else {
+        led.unplot(2, 2)
+    }
+}
+
+// ------------------------------ Pont serie -----------------------------
+serial.onDataReceived(serial.delimiters(Delimiters.NewLine), function () {
+    let ligne = serial.readLine()
+    if (ligne.length > 0) {
+        fileSortie.push(ligne)
+    }
+})
+control.inBackground(function () {
+    while (true) {
+        if (fileSortie.length > 0) {
+            let m = fileSortie.shift()
+            if (!envoyerMessage(m)) {
+                serial.writeLine("N|RADIO PERDU|" + partie(m, 0, 40))
+            }
+        } else {
+            basic.pause(5)
+        }
+    }
+})
+
+// Bouton A : demander le statut a la tour (test sans le logiciel PC)
+input.onButtonPressed(Button.A, function () {
+    fileSortie.push("@STAT")
+})
+
+// ------------------------------ Demarrage ------------------------------
+radio.setGroup(GROUPE_RADIO)
+radio.setTransmitPower(7)
+radio.setTransmitSerialNumber(false)
+serial.setBaudRate(115200)
+basic.showIcon(IconNames.Happy)
