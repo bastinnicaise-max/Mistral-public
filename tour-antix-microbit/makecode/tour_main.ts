@@ -634,6 +634,73 @@ control.inBackground(function () {
     }
 })
 
+// ------------------------------ Mise a l'heure au demarrage ------------
+// Au demarrage de la micro:bit (reflash, changement de piles...) :
+//  - si le PC est deja allume : rien a faire
+//  - sinon on l'allume uniquement pour recevoir l'heure du daemon
+//  - tache prevue dans les 5 min => on reste allume et on l'execute
+//    a l'heure prevue
+//  - sinon on re-eteint le PC (arret propre ; extinction forcee en
+//    secours si le daemon n'arrive pas a eteindre)
+function sequenceMiseAHeure() {
+    let attente = 0
+    while (dernierSigneVie == 0 && attente < 8000) {
+        basic.pause(500)
+        attente += 500
+    }
+    if (dernierSigneVie > 0 || etatTour() != "OFF") return
+    afficherTemporaire("SYNCHRO: ALLUMAGE", 5000)
+    appuyerBouton(TPS_ALLUMAGE)
+    attente = 0
+    while (etatTour() != "ON" && attente < 300000) {
+        basic.pause(2000)
+        attente += 2000
+    }
+    if (etatTour() != "ON") return
+    attente = 0
+    while (maintenant() == 0 && attente < 60000) {
+        basic.pause(1000)
+        attente += 1000
+    }
+    if (maintenant() == 0) {
+        afficherTemporaire("HEURE NON RECUE", 5000)
+        return
+    }
+    afficherTemporaire("SYNCHRO OK", 5000)
+    let t = prochaineTache()
+    if (t >= 0 && t <= maintenant() + 300) {
+        let idx = -1
+        for (let i = 0; i < NB_TACHES; i++) {
+            if (datesTaches[i] == t && !fait[i]) {
+                idx = i
+                break
+            }
+        }
+        if (idx >= 0) {
+            fait[idx] = true
+            while (maintenant() < t) {
+                basic.pause(2000)
+            }
+            executerTache(cmdTaches[idx])
+        }
+    } else {
+        serial.writeLine("HALT")
+        attente = 0
+        while (attente < 90000) {
+            basic.pause(2000)
+            attente += 2000
+            if (etatTour() == "ON") break
+        }
+        if (etatTour() == "ON") {
+            appuyerBouton(TPS_FORCAGE)
+        }
+    }
+}
+control.inBackground(function () {
+    basic.pause(3000)
+    sequenceMiseAHeure()
+})
+
 // Detection de fin de demarrage : on sollicite l'USB tant que le
 // daemon ne repond pas.
 control.inBackground(function () {

@@ -19,6 +19,10 @@ Pilotez votre **tour antiX** à distance depuis un PC **Windows** ou **Linux Min
     (températures, uptime, détails radio)
   - Rétroéclairage éteint automatiquement après **5 min** ; un appui sur un
     bouton ou le logo le rallume
+- **Mise à l'heure autonome** : au démarrage de la micro:bit (après un
+  reflash, un changement de piles...), si le PC est éteint elle l'allume
+  uniquement pour recevoir l'heure ; si une tâche est prévue dans les
+  5 minutes elle le laisse allumé et l'exécute, sinon elle l'éteint à nouveau
 - **Tâches planifiées** : « allume-toi ce jour à cette heure et lance cette
   commande ». C'est la micro:bit de la tour qui exécute la planification,
   même si le PC est éteint (il faut que la micro:bit reste alimentée,
@@ -149,6 +153,24 @@ python pc/controleur_tour.py
   qui s'éteint tout seul après 5 min. Le menu se referme tout seul après
   30 s (20 s pour les infos).
 - Les textes du LCD sont sans accents (jeu de caractères de l'écran).
+
+### Mise à l'heure au démarrage de la micro:bit
+
+Au démarrage de la micro:bit de la tour (reflash, changement de piles, coupure
+d'alimentation...) :
+
+1. **PC déjà allumé** → elle n'y touche pas.
+2. **PC éteint** → elle l'allume juste pour se synchroniser : le daemon
+   envoie l'heure dans les secondes qui suivent son démarrage.
+3. Une fois l'heure reçue :
+   - une **tâche est prévue dans les 5 minutes** → le PC reste allumé et la
+     tâche est exécutée à l'heure prévue ;
+   - **sinon** → arrêt propre (`HALT`) ; si `poweroff` n'est pas autorisé
+     (sudoers, voir GUIDE-AUTOSTART-ANTIX.md), la micro:bit force
+     l'extinction au bout de 90 s.
+
+Le LCD affiche `SYNCHRO: ALLUMAGE`, `SYNCHRO OK`, puis `TACHE:...` le cas
+échéant.
 
 ### Depuis le PC
 

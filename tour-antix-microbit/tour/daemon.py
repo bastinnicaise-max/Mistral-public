@@ -305,6 +305,8 @@ def batteur_de_coeur(ser):
         try:
             if time.time() - debut < 30:
                 envoyer(ser, "@ALIVE")
+                envoyer(ser, "@TIME|%s|%s" % (
+                    time.strftime("%Y-%m-%d"), time.strftime("%H:%M:%S")))
                 time.sleep(2)
             else:
                 envoyer(ser, "@TIME|%s|%s" % (
