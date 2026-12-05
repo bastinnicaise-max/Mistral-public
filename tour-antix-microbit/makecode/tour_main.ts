@@ -232,13 +232,24 @@ function nbTachesEnAttente(): number {
 }
 
 // ------------------------------ LCD ------------------------------------
+// Le HD44780 doit etre re-initialise si son alimentation arrive apres
+// celle de la micro:bit ou apres un micro-coupure : on re-initialise
+// donc l'ecran periodiquement (toutes les 60 s) et a chaque reveil.
+let compteurInit = 0
+function initLCD() {
+    I2C_LCD1602.LcdInit(0)
+    I2C_LCD1602.BacklightOn()
+    I2C_LCD1602.clear()
+    basic.pause(2)
+    majLCD()
+}
 function afficherTemporaire(msg: string, ms: number) {
     msgTemp = msg
     msgTempFin = input.runningTime() + ms
 }
 function reveillerEcran() {
     derniereActivite = input.runningTime()
-    I2C_LCD1602.BacklightOn()
+    initLCD()
 }
 function ligneAccueil1(): string {
     let etat = etatTour()
@@ -660,7 +671,13 @@ basic.forever(function () {
     if (input.runningTime() - derniereActivite > DELAI_ECRAN) {
         I2C_LCD1602.BacklightOff()
     }
-    majLCD()
+    compteurInit += 1
+    if (compteurInit >= 60) {
+        compteurInit = 0
+        initLCD()
+    } else {
+        majLCD()
+    }
     basic.pause(1000)
 })
 
@@ -669,8 +686,13 @@ radio.setGroup(GROUPE_RADIO)
 radio.setTransmitPower(7)
 radio.setTransmitSerialNumber(false)
 serial.setBaudRate(115200)
-I2C_LCD1602.LcdInit(0)
-I2C_LCD1602.BacklightOn()
+// On laisse le temps a l'ecran de s'alimenter, puis on tente plusieurs
+// initialisations au cas ou le 5V du LCD arrive en retard.
+basic.pause(100)
+for (let i = 0; i < 3; i++) {
+    initLCD()
+    basic.pause(400)
+}
 I2C_LCD1602.ShowString(pad16("micro:bit TOUR"), 0, 0)
 I2C_LCD1602.ShowString(pad16("pret"), 0, 1)
 derniereActivite = input.runningTime()

@@ -110,4 +110,5 @@ temps : avec des piles neuves, la micro:bit tient plusieurs jours.
 | LCD vide | Réglage du potentiomètre de contraste à l'arrière du module ; vérifiez SDA/SCL |
 | LCD illisible en 3,3 V | Alimentez l'écran en 5 V (GND commun) |
 | La micro:bit de la tour s'éteint quand la tour est éteinte | Pas de piles / pas de chargeur → see section 3 |
+| Caractères bizarres sur une ligne | L'écran n'a pas été initialisé (son 5 V est arrivé après le démarrage de la micro:bit, ou micro-coupure). Appuyez sur un bouton : le programme ré-initialise l'écran (aussi toutes les 60 s automatiquement). Si ça revient souvent : alimentez l'écran en 5 V stable (masse commune), raccourcissez les fils SDA/SCL, vérifiez le potentiomètre de contraste |
 | « RADIO PERDU » sur le LCD | Rapprochez les micro:bits, éloignez-les du Wi-Fi/USB3, vérifiez le même `GROUPE_RADIO` |
