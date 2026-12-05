@@ -10,7 +10,10 @@ Pilotez votre **tour antiX** à distance depuis un PC **Windows** ou **Linux Min
   appuie sur le bouton power (impulsion d'1 seconde)
 - **Extinction forcée** : le relais maintient le bouton 6 secondes
 - **Détection de fin de démarrage** : la micro:bit de la tour sollicite l'USB
-  (`@BOOT?` toutes les 2 s) jusqu'à ce que le daemon réponde `@ALIVE`
+  (`@BOOT?` toutes les 2 s, en permanence tant que le daemon ne répond pas,
+  y compris pendant le boot) jusqu'à ce que le daemon réponde `@ALIVE` ;
+  perte de communication = état **inconnu** affiché (`PC ?`), pas un état
+  erroné
 - **Écran LCD I2C 16×2** sur la tour :
   - Accueil : `PC allumé` / `PC éteint` / `En cours d'allumage`, heure,
     CPU %, RAM %, qualité de la connexion radio, prochaine tâche
@@ -140,6 +143,9 @@ python pc/controleur_tour.py
   - `PC allume 18:23` + qualité radio / prochaine tâche
   - PC éteint : `PC eteint` + heure + prochaine tâche
   - démarrage en cours : `En cours` / `d'allumage...`
+  - perte de communication (daemon muet, sans extinction connue) :
+    `PC ?` + heure — la micro:bit continue alors de solliciter l'USB
+    toutes les 2 s jusqu'à retrouver le lien
 - **Options rapides** : bouton **A** ouvre le menu, **A** = item suivant,
   **B** = valider :
   1. *Fermer* — retour à l'accueil

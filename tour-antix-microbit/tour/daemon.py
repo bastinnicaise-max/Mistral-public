@@ -202,6 +202,12 @@ def eteindre():
 def traiter(ser, ligne):
     global cwd_courant
     if ligne.startswith("@"):
+        if ligne == "@BOOT?":
+            # Sonde de demarrage de la micro:bit : reponse immediate pour
+            # lui confirmer que le PC (et le lien USB) est operationnel.
+            envoyer(ser, "@ALIVE")
+            envoyer(ser, "@TIME|%s|%s" % (
+                time.strftime("%Y-%m-%d"), time.strftime("%H:%M:%S")))
         return
     parts = ligne.split("|")
     op = parts[0]

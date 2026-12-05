@@ -62,6 +62,7 @@ let radioQual = 100           // taux de succes des envois (moyenne glissante)
 let dernierSigneVie = 0
 let enBoot = false
 let echeanceBoot = 0
+let eteintVolontaire = false   // @BYE ou extinction forcee : on SAIT que le PC est eteint
 let epoqueBase = 0
 let runBase = 0
 let msgTemp = ""
@@ -211,7 +212,8 @@ function uptimeTexte(): string {
 function etatTour(): string {
     if (dernierSigneVie > 0 && input.runningTime() - dernierSigneVie < SEUIL_VIVANT) return "ON"
     if (enBoot && input.runningTime() < echeanceBoot) return "BOOT"
-    return "OFF"
+    if (eteintVolontaire) return "OFF"
+    return "INCONNU"
 }
 function prochaineTache(): number {
     let e = maintenant()
@@ -279,6 +281,7 @@ function ligneAccueil1(): string {
     let etat = etatTour()
     if (etat == "ON") return "PC allume " + heureCourte()
     if (etat == "BOOT") return "En cours"
+    if (etat == "INCONNU") return "PC ? " + heureCourte()
     return "PC eteint " + heureCourte()
 }
 function ligneAccueil2(): string {
@@ -443,6 +446,7 @@ function gererLigneSysteme(l: string) {
     if (l == "@ALIVE") {
         dernierSigneVie = input.runningTime()
         enBoot = false
+        eteintVolontaire = false
         if (cmdEnAttente.length > 0) {
             let c = cmdEnAttente
             cmdEnAttente = ""
@@ -451,9 +455,11 @@ function gererLigneSysteme(l: string) {
         majLCD()
     } else if (l == "@BYE") {
         dernierSigneVie = 0
+        eteintVolontaire = true
         majLCD()
     } else if (partie(l, 0, 6) == "@TIME|") {
         dernierSigneVie = input.runningTime()
+        eteintVolontaire = false
         let p = l.split("|")
         if (p.length >= 3) reglerHorloge(p[1], p[2])
     } else if (partie(l, 0, 7) == "@STATS|") {
@@ -487,6 +493,7 @@ function gererCommande(c: string) {
         appuyerBouton(TPS_FORCAGE)
         dernierSigneVie = 0
         enBoot = false
+        eteintVolontaire = true
         repondre("@STAT|OFF|" + heureCourte())
     } else if (cmd == "@STAT") {
         let t = prochaineTache()
@@ -547,6 +554,7 @@ function appuyerBouton(ms: number) {
         if (ms >= 5000) {
             dernierSigneVie = 0
             enBoot = false
+            eteintVolontaire = true
         } else {
             enBoot = true
             echeanceBoot = input.runningTime() + 300000
@@ -679,11 +687,11 @@ control.inBackground(function () {
 //    secours si le daemon n'arrive pas a eteindre)
 function sequenceMiseAHeure() {
     let attente = 0
-    while (dernierSigneVie == 0 && attente < 8000) {
+    while (dernierSigneVie == 0 && attente < 20000) {
         basic.pause(500)
         attente += 500
     }
-    if (dernierSigneVie > 0 || etatTour() != "OFF") return
+    if (dernierSigneVie > 0 || enBoot) return
     afficherTemporaire("SYNCHRO: ALLUMAGE", 5000)
     appuyerBouton(TPS_ALLUMAGE)
     attente = 0
@@ -736,11 +744,13 @@ control.inBackground(function () {
     sequenceMiseAHeure()
 })
 
-// Detection de fin de demarrage : on sollicite l'USB tant que le
-// daemon ne repond pas.
+// Detection de fin de demarrage : on sollicite l'USB en permanence tant
+// que le daemon ne repond pas (y compris pendant le boot et quand l'etat
+// est inconnu) ; sinon la micro:bit se tait pendant tout le demarrage et
+// le lien USB ne se reveille jamais.
 control.inBackground(function () {
     while (true) {
-        if (etatTour() == "OFF") {
+        if (etatTour() != "ON") {
             serial.writeLine("@BOOT?")
         }
         basic.pause(2000)

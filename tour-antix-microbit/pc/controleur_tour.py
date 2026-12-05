@@ -593,7 +593,8 @@ class Application(tk.Tk):
 
     def maj_etat(self, etat, heure):
         self.etat_tour = etat
-        texte = {"ON": "ALLUMEE", "OFF": "ETEINTE", "BOOT": "DEMARRAGE..."}.get(etat, etat)
+        texte = {"ON": "ALLUMEE", "OFF": "ETEINTE", "BOOT": "DEMARRAGE...",
+                 "INCONNU": "INCONNUE"}.get(etat, etat)
         self.label_etat.configure(text="ETAT : %s" % texte)
         self.label_etat_heure.configure(text="Heure tour : %s" % heure)
 
