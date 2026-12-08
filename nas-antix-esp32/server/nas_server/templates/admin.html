@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}Administration — NAS{% endblock %}
+{% block body %}
+<header class="topbar">
+  <div class="brand">👑 Administration</div>
+  <nav><a class="tab" href="/">← Retour au NAS</a></nav>
+  <div class="right"><a href="/logout" class="muted">Déconnexion</a></div>
+</header>
+<main>
+  <section class="admin-grid">
+    <div class="card">
+      <h3>👥 Comptes</h3>
+      <table class="filelist">
+        <thead><tr><th>Pseudo</th><th>Quota (Go)</th><th>Utilisé</th><th>Restant</th><th>Admin</th><th>Actions</th></tr></thead>
+        <tbody id="userRows"></tbody>
+      </table>
+      <h4>Créer un compte</h4>
+      <form id="createUser" class="inline-form">
+        <input name="username" placeholder="pseudo" required>
+        <input name="password" type="password" placeholder="mot de passe" required>
+        <input name="quota_gb" type="number" step="0.5" min="0" value="10" title="quota en Go">
+        <label class="chk"><input type="checkbox" name="is_admin"> admin</label>
+        <button>Créer</button>
+      </form>
+    </div>
+
+    <div class="card">
+      <h3>⚙️ Réglages du serveur</h3>
+      <form id="settingsForm" class="stack">
+        <label>Inactivité avant extinction (minutes)
+          <input name="inactivity_minutes" type="number" min="5"></label>
+        <label>Début de la fenêtre de travail (heures)
+          <input name="window_start" type="number" min="0" max="23"></label>
+        <label>Fin de la fenêtre de travail (heures)
+          <input name="window_end" type="number" min="1" max="24"></label>
+        <label>URL de l'ESP32 (ex: http://192.168.1.50)
+          <input name="esp32_url" placeholder="http://…"></label>
+        <label>Jeton partagé ESP32
+          <input name="esp32_token" placeholder="jeton"></label>
+        <button>Enregistrer</button>
+      </form>
+      <div id="diskInfo" class="muted"></div>
+    </div>
+
+    <div class="card">
+      <h3>🔌 Alimentation</h3>
+      <div class="toolbar wrap">
+        <button id="pwShutdown">🖥️ Arrêt propre (après tâches)</button>
+        <button id="pwShutdownNow">⏹️ Arrêt immédiat</button>
+        <button id="pwForce" class="danger">🔨 Arrêt forcé via ESP32 (PC bloqué)</button>
+        <button id="pwWakeSet">⏰ Programmer réveil à 7h</button>
+        <button id="pwWakeClear">⏰ Annuler le réveil</button>
+        <button id="pwPing">📡 Tester l'ESP32</button>
+      </div>
+      <h3>⚙️ Tâches</h3>
+      <div class="toolbar wrap">
+        <button id="btnPauseTasks">⏸️ Mettre les tâches en pause</button>
+        <button id="btnResumeTasks">▶️ Reprendre</button>
+      </div>
+      <div id="adminPowerMsg" class="muted"></div>
+    </div>
+
+    <div class="card">
+      <h3>📋 Toutes les tâches</h3>
+      <table class="filelist">
+        <thead><tr><th>#</th><th>Utilisateur</th><th>Type</th><th>Statut</th><th>%</th></tr></thead>
+        <tbody id="adminTaskRows"></tbody>
+      </table>
+    </div>
+
+    <div class="card wide">
+      <h3>📜 Journal d'activité</h3>
+      <table class="filelist">
+        <thead><tr><th>Quand</th><th>Qui</th><th>Action</th><th>Détail</th></tr></thead>
+        <tbody id="activityRows"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<div id="toasts"></div>
+{% endblock %}
+{% block script %}<script src="/static/admin.js"></script>{% endblock %}

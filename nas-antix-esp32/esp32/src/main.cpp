@@ -1,0 +1,395 @@
+// ============================================================
+//  NAS Power Controller — ESP32-S3-DevKitC-1 (N16R8)
+//  - Surveille le PC (NAS antiX) toutes les 5 s via WiFi/HTTP
+//  - Allume le PC : impulsion relais sur les pins PWR_SW
+//  - Séquence : appui -> 10 min -> 2e appui -> 5 min -> arrêt forcé 6 s -> erreur
+//  - Arrêt propre : demande au serveur de finir ses tâches puis s'éteindre
+//  - Réveil programmé (7h00) si des tâches attendent, horloge NTP
+//  - Portail de configuration si le WiFi échoue (AP "NAS-Power")
+// ============================================================
+
+#include <Arduino.h>
+#include <WiFi.h>
+#include <WebServer.h>
+#include <HTTPClient.h>
+#include <Preferences.h>
+#include <time.h>
+
+#include "config.h"
+
+// ---------------- état global ----------------
+
+Preferences prefs;
+WebServer server(80);
+
+char wifiSsid[65], wifiPass[65], pcUrl[128], pcToken[65];
+
+enum PcState { PC_OFF, PC_ON, PC_BOOTING, PC_ERROR };
+PcState pcState = PC_OFF;
+
+enum BootPhase { BOOT_NONE, BOOT_WAIT1, BOOT_WAIT2, BOOT_FORCE };
+BootPhase bootPhase = BOOT_NONE;
+uint32_t bootDeadline = 0;
+uint32_t lastPoll = 0;
+uint32_t lastWakeCheck = 0;
+int lastTriggerDay = -1;
+
+bool wakeEnabled = false;
+int wakeHour = DEFAULT_WAKE_HOUR, wakeMin = DEFAULT_WAKE_MIN;
+
+int pcTasksRunning = 0, pcTasksWaiting = 0;
+
+// ---------------- relais ----------------
+
+inline void relayOn() { digitalWrite(RELAY_PIN, RELAY_ACTIVE_LOW ? LOW : HIGH); }
+inline void relayOff() { digitalWrite(RELAY_PIN, RELAY_ACTIVE_LOW ? HIGH : LOW); }
+
+void pressPower(uint32_t ms) {
+  relayOn();
+  delay(ms);
+  relayOff();
+}
+
+// ---------------- configuration (NVS) ----------------
+
+void loadConfig() {
+  prefs.begin("nas", true);
+  strlcpy(wifiSsid, prefs.getString("ssid", DEFAULT_WIFI_SSID).c_str(), sizeof(wifiSsid));
+  strlcpy(wifiPass, prefs.getString("pass", DEFAULT_WIFI_PASS).c_str(), sizeof(wifiPass));
+  strlcpy(pcUrl, prefs.getString("pcurl", DEFAULT_PC_URL).c_str(), sizeof(pcUrl));
+  strlcpy(pcToken, prefs.getString("token", DEFAULT_PC_TOKEN).c_str(), sizeof(pcToken));
+  wakeEnabled = prefs.getBool("wakeEn", false);
+  wakeHour = prefs.getInt("wakeH", DEFAULT_WAKE_HOUR);
+  wakeMin = prefs.getInt("wakeM", DEFAULT_WAKE_MIN);
+  prefs.end();
+}
+
+void saveConfig() {
+  prefs.begin("nas", false);
+  prefs.putString("ssid", wifiSsid);
+  prefs.putString("pass", wifiPass);
+  prefs.putString("pcurl", pcUrl);
+  prefs.putString("token", pcToken);
+  prefs.putBool("wakeEn", wakeEnabled);
+  prefs.putInt("wakeH", wakeHour);
+  prefs.putInt("wakeM", wakeMin);
+  prefs.end();
+}
+
+// ---------------- interrogation du PC ----------------
+
+bool checkPc() {
+  HTTPClient http;
+  String url = String(pcUrl) + "/esp32/ping";
+  http.setConnectTimeout(1500);
+  http.setTimeout(2500);
+  http.begin(url);
+  http.addHeader("X-ESP-Token", pcToken);
+  bool up = false;
+  if (http.GET() == 200) {
+    String body = http.getString();
+    up = body.indexOf("\"ok\":true") >= 0 || body.indexOf("\"ok\": true") >= 0;
+    if (up) {
+      int i = body.indexOf("\"tasks_running\":");
+      if (i > 0) pcTasksRunning = body.substring(i + 16).toInt();
+      i = body.indexOf("\"tasks_waiting\":");
+      if (i > 0) pcTasksWaiting = body.substring(i + 16).toInt();
+    }
+  }
+  http.end();
+  return up;
+}
+
+void askPcShutdown(bool force) {
+  HTTPClient http;
+  String url = String(pcUrl) + "/esp32/shutdown" + (force ? "?force=1" : "");
+  http.setConnectTimeout(1500);
+  http.setTimeout(2500);
+  http.begin(url);
+  http.addHeader("X-ESP-Token", pcToken);
+  http.POST("");
+  http.end();
+}
+
+// ---------------- séquence de démarrage ----------------
+
+void startBootSequence() {
+  if (bootPhase != BOOT_NONE) return;
+  Serial.println("[boot] appui bouton (impulsion)");
+  pressPower(PRESS_MS);
+  bootPhase = BOOT_WAIT1;
+  bootDeadline = millis() + BOOT_WAIT_1_MIN * 60000UL;
+  pcState = PC_BOOTING;
+}
+
+void tickBootSequence(bool pcUp) {
+  if (bootPhase == BOOT_NONE) return;
+  if (pcUp) {
+    Serial.println("[boot] PC allume");
+    bootPhase = BOOT_NONE;
+    pcState = PC_ON;
+    return;
+  }
+  if (millis() < bootDeadline) return;
+
+  if (bootPhase == BOOT_WAIT1) {
+    Serial.println("[boot] 10 min ecoulees, 2e impulsion");
+    pressPower(PRESS_MS);
+    bootPhase = BOOT_WAIT2;
+    bootDeadline = millis() + BOOT_WAIT_2_MIN * 60000UL;
+  } else if (bootPhase == BOOT_WAIT2) {
+    Serial.println("[boot] echec -> arret force 6 s");
+    pressPower(HOLD_MS);
+    bootPhase = BOOT_NONE;
+    pcState = PC_ERROR;
+  }
+}
+
+// ---------------- réveil programmé ----------------
+
+void tickWakeSchedule() {
+  if (!wakeEnabled || millis() - lastWakeCheck < 30000UL) return;
+  lastWakeCheck = millis();
+  time_t now = time(nullptr);
+  struct tm lt;
+  localtime_r(&now, &lt);
+  if (lt.tm_hour == wakeHour && lt.tm_min == wakeMin && lt.tm_mday != lastTriggerDay) {
+    bool pcUp = checkPc();
+    if (!pcUp && bootPhase == BOOT_NONE) {
+      Serial.println("[wake] heure de reveil -> demarrage du PC");
+      lastTriggerDay = lt.tm_mday;
+      startBootSequence();
+    } else if (pcUp) {
+      lastTriggerDay = lt.tm_mday;
+    }
+  }
+}
+
+// ---------------- portail de configuration (AP) ----------------
+
+const char PORTAL_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html><html lang="fr"><head>
+<meta charset="utf-8"><title>NAS-Power — Configuration</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font-family:sans-serif;background:#12141a;color:#eee;padding:20px}
+input{width:100%;padding:8px;margin:4px 0 12px}button{padding:10px 20px}</style></head><body>
+<h1>NAS-Power : configuration</h1>
+<form method="POST" action="/save">
+<label>SSID WiFi<input name="ssid" value="%SSID%"></label>
+<label>Mot de passe WiFi<input name="pass" type="password" value="%PASS%"></label>
+<label>URL du NAS<input name="pcurl" value="%PCURL%"></label>
+<label>Jeton partagé<input name="token" value="%TOKEN%"></label>
+<button>Enregistrer et redémarrer</button></form></body></html>)rawliteral";
+
+void handleSave() {
+  strlcpy(wifiSsid, server.arg("ssid").c_str(), sizeof(wifiSsid));
+  strlcpy(wifiPass, server.arg("pass").c_str(), sizeof(wifiPass));
+  strlcpy(pcUrl, server.arg("pcurl").c_str(), sizeof(pcUrl));
+  strlcpy(pcToken, server.arg("token").c_str(), sizeof(pcToken));
+  saveConfig();
+  server.send(200, "text/html", "<html><body><p>Enregistre. Redemarrage...</p></body></html>");
+  delay(1500);
+  ESP.restart();
+}
+
+void startPortal() {
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP("NAS-Power", "config1234");
+  Serial.print("[portal] AP actif, ouvrez http://");
+  Serial.println(WiFi.softAPIP());
+  server.on("/", []() {
+    String html = PORTAL_HTML;
+    html.replace("%SSID%", wifiSsid);
+    html.replace("%PASS%", wifiPass);
+    html.replace("%PCURL%", pcUrl);
+    html.replace("%TOKEN%", pcToken);
+    server.send(200, "text/html", html);
+  });
+  server.on("/save", HTTP_POST, handleSave);
+  server.begin();
+}
+
+// ---------------- interface web principale ----------------
+
+const char INDEX_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html><html lang="fr"><head>
+<meta charset="utf-8"><title>NAS-Power</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{font-family:system-ui,sans-serif;background:#12141a;color:#eee;margin:0;padding:16px;max-width:520px;margin:auto}
+.card{background:#1b1e27;border:1px solid #333848;border-radius:12px;padding:18px;margin-bottom:14px}
+#state{font-size:22px;font-weight:700;margin:6px 0}
+button{background:#232735;color:#eee;border:1px solid #4f8cff;border-radius:8px;padding:10px 16px;font-size:15px;cursor:pointer;margin:4px 4px 4px 0;width:100%}
+button.danger{border-color:#ff5d5d;color:#ff5d5d}
+.muted{color:#9aa2b5;font-size:13px}
+#msg{margin-top:8px;min-height:20px}
+input{width:100%;padding:8px;margin:4px 0}
+.hidden{display:none}
+a{color:#4f8cff}
+</style></head><body>
+<h1>🖥️ NAS-Power</h1>
+<div class="card">
+  <div id="state">⏳ vérification…</div>
+  <div class="muted" id="tasks"></div>
+  <button id="btnGo" class="hidden" onclick="location.href='%PCURL%'">➡️ Ouvrir le NAS</button>
+  <button id="btnBoot" class="hidden" onclick="boot()">⚡ Allumer le PC (~1 min)</button>
+  <button id="btnShutdown" class="hidden" onclick="shutdown()">⏹️ Demander l'arrêt (termine les tâches)</button>
+  <button id="btnCancel" class="hidden" onclick="location.reload()">🔄 Actualiser</button>
+  <div id="msg" class="muted"></div>
+</div>
+<div class="card">
+  <div class="muted">Dépannage</div>
+  <input id="pwd" type="password" placeholder="mot de passe admin ESP32">
+  <button class="danger" onclick="forceOff()">🔨 Arrêt forcé (PC bloqué, 6 s)</button>
+  <div class="muted">Réveil programmé : <span id="wake"></span></div>
+</div>
+<script>
+let st="unknown", timer=null, waitStart=0;
+const PCURL="%PCURL%";
+async function poll(){
+  const r=await fetch("/api/status"); const d=await r.json(); st=d.pc;
+  const s=document.getElementById("state");
+  const boot=document.getElementById("btnBoot"), go=document.getElementById("btnGo"),
+        sd=document.getElementById("btnShutdown"), ca=document.getElementById("btnCancel");
+  boot.classList.add("hidden"); go.classList.add("hidden");
+  sd.classList.add("hidden"); ca.classList.add("hidden");
+  document.getElementById("wake").textContent = d.wake_enabled ? ("tous les jours à "+d.wake_hour+"h"+String(d.wake_min).padStart(2,"0")) : "désactivé";
+  if(st=="on"){ s.textContent="🟢 Le PC est allumé"; s.style.color="#3ecf7a";
+    go.classList.remove("hidden"); sd.classList.remove("hidden");
+    document.getElementById("tasks").textContent = d.tasks_running+" tâche(s) en cours, "+d.tasks_waiting+" en attente";
+    if(timer){clearInterval(timer); timer=null;} }
+  else if(st=="booting"){ s.textContent="🟠 Démarrage en cours…"; s.style.color="#ffb020";
+    ca.classList.remove("hidden");
+    document.getElementById("tasks").textContent="Attente du serveur… (nouvel appui après 10 min, puis 5 min)";
+    if(!timer) timer=setInterval(poll,3000); }
+  else if(st=="error"){ s.textContent="🔴 Échec du démarrage"; s.style.color="#ff5d5d";
+    document.getElementById("msg").textContent="Le PC n'a pas répondu. Il a été forcé à l'extinction. Vous pouvez réessayer.";
+    boot.classList.remove("hidden"); if(timer){clearInterval(timer); timer=null;} }
+  else { s.textContent="⚫ Le PC est éteint"; s.style.color="#9aa2b5";
+    boot.classList.remove("hidden");
+    document.getElementById("tasks").textContent="";
+    if(timer){clearInterval(timer); timer=null;} }
+}
+async function boot(){
+  document.getElementById("msg").textContent="Appui sur le bouton… le PC démarre.";
+  await fetch("/api/boot",{method:"POST"}); poll(); if(!timer) timer=setInterval(poll,3000);
+}
+async function shutdown(){
+  document.getElementById("msg").textContent="Demande envoyée : le serveur finira ses tâches puis s'éteindra.";
+  await fetch("/api/shutdown",{method:"POST"});
+}
+async function forceOff(){
+  const p=document.getElementById("pwd").value;
+  if(!confirm("Forcer l'extinction ? (uniquement si le PC est bloqué)")) return;
+  const r=await fetch("/api/force_off",{method:"POST",headers:{"X-Admin-Pass":p}});
+  document.getElementById("msg").textContent = r.ok ? "Arrêt forcé envoyé." : "Mot de passe refusé.";
+}
+poll(); setInterval(poll,5000);
+</script></body></html>)rawliteral";
+
+bool checkAdminPass() {
+  return server.header("X-Admin-Pass") == ADMIN_PASSWORD || server.arg("pass") == ADMIN_PASSWORD;
+}
+
+bool checkEspToken() {
+  return server.header("X-ESP-Token") == pcToken;
+}
+
+void handleStatus() {
+  String json = String("{\"pc\":\"") +
+                (pcState == PC_ON ? "on" : pcState == PC_BOOTING ? "booting" :
+                 pcState == PC_ERROR ? "error" : "off") + "\"," +
+                "\"tasks_running\":" + pcTasksRunning + "," +
+                "\"tasks_waiting\":" + pcTasksWaiting + "," +
+                "\"wake_enabled\":" + (wakeEnabled ? "true" : "false") + "," +
+                "\"wake_hour\":" + wakeHour + ",\"wake_min\":" + wakeMin + "}";
+  server.send(200, "application/json", json);
+}
+
+void registerRoutes() {
+  server.on("/", HTTP_GET, []() {
+    String html = INDEX_HTML;
+    html.replace("%PCURL%", pcUrl);
+    server.send_P(200, "text/html", html);
+  });
+  server.on("/api/status", HTTP_GET, handleStatus);
+  server.on("/api/boot", HTTP_POST, []() {
+    if (pcState == PC_ON) { server.send(200, "application/json", "{\"ok\":true,\"note\":\"deja allume\"}"); return; }
+    bootPhase = BOOT_NONE; pcState = PC_OFF;   // réinitialise une éventuelle erreur
+    startBootSequence();
+    server.send(200, "application/json", "{\"ok\":true}");
+  });
+  server.on("/api/shutdown", HTTP_POST, []() {
+    askPcShutdown(false);
+    server.send(200, "application/json", "{\"ok\":true,\"note\":\"demande envoyee au PC\"}");
+  });
+  server.on("/api/force_off", HTTP_POST, []() {
+    if (!checkAdminPass()) { server.send(403, "application/json", "{\"ok\":false}"); return; }
+    server.send(200, "application/json", "{\"ok\":true}");
+    delay(300);
+    pressPower(HOLD_MS);
+    pcState = PC_OFF;
+  });
+  server.on("/api/ping", HTTP_GET, []() {
+    if (!checkEspToken()) { server.send(403, "application/json", "{\"ok\":false}"); return; }
+    server.send(200, "application/json", "{\"ok\":true}");
+  });
+  server.on("/api/wake", HTTP_POST, []() {
+    if (!checkEspToken()) { server.send(403, "application/json", "{\"ok\":false}"); return; }
+    wakeEnabled = server.arg("enabled") == "true";
+    if (server.hasArg("hour")) wakeHour = server.arg("hour").toInt();
+    if (server.hasArg("minute")) wakeMin = server.arg("minute").toInt();
+    saveConfig();
+    Serial.printf("[wake] programmation : %s %02d:%02d\n", wakeEnabled ? "ON" : "OFF", wakeHour, wakeMin);
+    server.send(200, "application/json", "{\"ok\":true}");
+  });
+  server.onNotFound([]() { server.send(404, "application/json", "{\"ok\":false}"); });
+}
+
+// ---------------- setup / loop ----------------
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(RELAY_PIN, OUTPUT);
+  relayOff();
+  pinMode(LED_PIN, OUTPUT);
+
+  loadConfig();
+
+  Serial.printf("[wifi] connexion a %s\n", wifiSsid);
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(wifiSsid, wifiPass);
+  uint32_t t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) {
+    digitalWrite(LED_PIN, !digitalRead(LED_PIN));
+    delay(120);
+  }
+  digitalWrite(LED_PIN, LOW);
+
+  if (WiFi.status() != WL_CONNECTED) {
+    startPortal();
+    return;   // le portail tourne seul jusqu'à reconfiguration
+  }
+
+  Serial.print("[wifi] IP : ");
+  Serial.println(WiFi.localIP());
+  configTzTime(TZ_INFO, "pool.ntp.org", "time.nist.gov", "time.google.com");
+
+  registerRoutes();
+  server.begin();
+
+  // état initial du PC
+  pcState = checkPc() ? PC_ON : PC_OFF;
+}
+
+void loop() {
+  server.handleClient();
+  uint32_t now = millis();
+
+  if (WiFi.status() == WL_CONNECTED && now - lastPoll >= PC_POLL_MS) {
+    lastPoll = now;
+    bool up = checkPc();
+    if (bootPhase == BOOT_NONE) pcState = up ? PC_ON : PC_OFF;
+    tickBootSequence(up);
+    digitalWrite(LED_PIN, up ? HIGH : LOW);
+  }
+  tickWakeSchedule();
+}

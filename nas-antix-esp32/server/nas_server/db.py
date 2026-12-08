@@ -1,0 +1,158 @@
+import hashlib
+import os
+import secrets
+import sqlite3
+import threading
+import time
+
+_LOCK = threading.RLock()
+_CONN = None
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT UNIQUE NOT NULL,
+  pass_hash TEXT NOT NULL,
+  quota_bytes INTEGER NOT NULL DEFAULT 0,
+  used_bytes INTEGER NOT NULL DEFAULT 0,
+  is_admin INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions(
+  token TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL,
+  expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notifications(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  message TEXT NOT NULL,
+  kind TEXT DEFAULT 'info',
+  created INTEGER NOT NULL,
+  read INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS tasks(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  params TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  progress REAL DEFAULT 0,
+  message TEXT DEFAULT '',
+  src TEXT DEFAULT '',
+  dst TEXT DEFAULT '',
+  pid INTEGER DEFAULT 0,
+  created INTEGER NOT NULL,
+  started INTEGER DEFAULT 0,
+  finished INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS shares(
+  token TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  created INTEGER NOT NULL,
+  expires INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS activity(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER,
+  action TEXT,
+  detail TEXT,
+  ts INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS trash_items(
+  trash_name TEXT NOT NULL,
+  user_id INTEGER NOT NULL,
+  orig_path TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires);
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, read);
+"""
+
+
+def init(db_path):
+    global _CONN
+    os.makedirs(os.path.dirname(db_path), exist_ok=True)
+    _CONN = sqlite3.connect(db_path, check_same_thread=False)
+    _CONN.row_factory = sqlite3.Row
+    _CONN.execute("PRAGMA journal_mode=WAL")
+    with _LOCK:
+        _CONN.executescript(SCHEMA)
+        _CONN.commit()
+
+
+def _db():
+    if _CONN is None:
+        raise RuntimeError("db.init() not called")
+    return _CONN
+
+
+def q(sql, args=()):
+    with _LOCK:
+        rows = _db().execute(sql, args).fetchall()
+    return [dict(r) for r in rows]
+
+
+def q1(sql, args=()):
+    rows = q(sql, args)
+    return rows[0] if rows else None
+
+
+def ex(sql, args=()):
+    with _LOCK:
+        cur = _db().execute(sql, args)
+        _db().commit()
+    return cur
+
+
+# --- passwords -----------------------------------------------------------
+
+def hash_password(password):
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 120_000)
+    return "pbkdf2$120000$%s$%s" % (salt.hex(), digest.hex())
+
+
+def verify_password(password, stored):
+    try:
+        _, iters, salt_hex, digest_hex = stored.split("$")
+        digest = hashlib.pbkdf2_hmac(
+            "sha256", password.encode(), bytes.fromhex(salt_hex), int(iters)
+        )
+        return secrets.compare_digest(digest.hex(), digest_hex)
+    except Exception:
+        return False
+
+
+# --- helpers -------------------------------------------------------------
+
+def get_user(user_id):
+    return q1("SELECT * FROM users WHERE id=?", (user_id,))
+
+
+def get_user_by_name(username):
+    return q1("SELECT * FROM users WHERE username=?", (username,))
+
+
+def notify(user_id, message, kind="info"):
+    ex(
+        "INSERT INTO notifications(user_id,message,kind,created) VALUES(?,?,?,?)",
+        (user_id, message, kind, int(time.time())),
+    )
+
+
+def log_activity(user_id, action, detail=""):
+    ex(
+        "INSERT INTO activity(user_id,action,detail,ts) VALUES(?,?,?,?)",
+        (user_id, action, detail[:400], int(time.time())),
+    )
+
+
+def cleanup_sessions(session_days):
+    ex("DELETE FROM sessions WHERE expires < ?", (int(time.time()),))
+    ex(
+        "DELETE FROM sessions WHERE expires > ?",
+        (int(time.time()) + session_days * 86400 + 60,),
+    )

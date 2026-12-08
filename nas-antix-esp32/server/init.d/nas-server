@@ -1,0 +1,47 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          nas-server
+# Required-Start:    $remote_fs $network
+# Required-Stop:     $remote_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: Serveur NAS cloud (antiX)
+### END INIT INFO
+
+DAEMON_DIR="/opt/nas-server"
+DAEMON_USER="nas"
+CONFIG="/etc/nas-server/config.json"
+PIDFILE="/var/run/nas-server.pid"
+LOGFILE="/var/log/nas-server.log"
+
+case "$1" in
+  start)
+    echo "Démarrage du serveur NAS..."
+    start-stop-daemon --start --background --make-pidfile --pidfile "$PIDFILE" \
+      --chuid "$DAEMON_USER" --chdir "$DAEMON_DIR" \
+      --exec /usr/bin/python3 -- -m nas_server.app
+    ;;
+  stop)
+    echo "Arrêt du serveur NAS..."
+    start-stop-daemon --stop --pidfile "$PIDFILE" --retry 10
+    rm -f "$PIDFILE"
+    ;;
+  restart)
+    "$0" stop
+    sleep 1
+    "$0" start
+    ;;
+  status)
+    if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+      echo "nas-server tourne (pid $(cat "$PIDFILE"))"
+    else
+      echo "nas-server est arrêté"
+      exit 1
+    fi
+    ;;
+  *)
+    echo "Usage: $0 {start|stop|restart|status}"
+    exit 1
+    ;;
+esac
+exit 0

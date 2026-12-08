@@ -1,0 +1,13 @@
+[Unit]
+Description=Serveur NAS cloud (antiX)
+After=network.target
+
+[Service]
+User=nas
+WorkingDirectory=/opt/nas-server
+ExecStart=/usr/bin/python3 -m nas_server.app
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

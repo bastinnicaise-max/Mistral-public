@@ -1,0 +1,3 @@
+# /etc/sudoers.d/nas-poweroff
+# Permet au serveur NAS d'éteindre proprement le PC sans mot de passe.
+nas ALL=(ALL) NOPASSWD: /sbin/poweroff, /sbin/shutdown, /usr/sbin/poweroff, /usr/sbin/shutdown

@@ -1,0 +1,59 @@
+# Protocole PC ⇄ ESP32
+
+Toutes les requêtes de l'ESP32 vers le PC portent l'en-tête `X-ESP-Token`
+(valeur partagée, réglée côté PC dans *Admin → Réglages* et côté ESP32 dans
+`config.h` / portail).
+
+## PC → endpoints appelés par l'ESP32
+
+### `GET /esp32/ping` (toutes les 5 s)
+```json
+{"ok": true, "time": 1700000000, "tasks_running": 1, "tasks_waiting": 2,
+ "tasks_paused_flag": false}
+```
+Réponse < 2,5 s attendue ; sinon le PC est considéré éteint/hors ligne.
+Ce ping **ne compte pas** comme activité utilisateur.
+
+### `POST /esp32/shutdown[?force=1]`
+- Sans `force` : **arrêt gracieux** — le serveur pose le drapeau
+  `esp_shutdown_request`, termine les tâches actives (les met en pause si hors
+  fenêtre), programme le réveil 7 h s'il reste des tâches, puis éteint le PC.
+- `?force=1` : extinction immédiate.
+
+### `GET /esp32/wake_schedule`
+```json
+{"wake_hour": 7, "tasks_waiting": 2}
+```
+
+## ESP32 → endpoints appelés par le PC
+
+### `POST /api/wake` (jeton requis)
+```json
+{"enabled": true, "hour": 7, "minute": 0}
+```
+Enregistré dans la NVS : survit aux redémarrages. À l'heure dite, si le PC est
+éteint, l'ESP32 lance la séquence de démarrage (impulsion relais).
+
+### `GET /api/ping` (jeton requis) → `{"ok": true}`
+Test de vie inverse.
+
+## Séquence de démarrage (machine à états ESP32)
+
+```
+IDLE ── impulsion 600 ms ──► WAIT (10 min)  ── PC up ──► PC_ON
+              ▲                    │ délai dépassé
+              │                    ▼
+              │             2e impulsion ─► WAIT (5 min) ── PC up ──► PC_ON
+              │                                    │ délai dépassé
+              │                                    ▼
+              └──────────── réessai ◄── MAINTIEN 6 s ──► ERREUR affichée
+```
+
+## Sécurité
+
+- Le maintien 6 s (arrêt forcé) n'est déclenché que par :
+  - l'échec des deux tentatives de démarrage (PC bloqué en cours de boot), ou
+  - l'admin, depuis la page ESP32 (mot de passe) ou la page Admin du NAS.
+- Le relais n'est **jamais** actionné quand le PC est détecté allumé, sauf arrêt
+  forcé explicite ci-dessus : une simple impulsion pendant que le PC tourne
+  l'éteindrait (comportement du bouton physique).

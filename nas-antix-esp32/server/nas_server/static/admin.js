@@ -1,0 +1,164 @@
+/* NAS — interface administrateur */
+"use strict";
+
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => Array.from(document.querySelectorAll(s));
+const fmtSize = (n) => {
+  const u = ["o", "Ko", "Mo", "Go", "To"]; let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return n.toFixed(n < 10 && i > 0 ? 1 : 0) + " " + u[i];
+};
+const fmtDate = (ts) => new Date(ts * 1000).toLocaleString("fr-FR");
+
+async function api(url, opts = {}) {
+  if (opts.json) {
+    opts.body = JSON.stringify(opts.json);
+    opts.headers = { "Content-Type": "application/json" };
+    delete opts.json;
+  }
+  const r = await fetch(url, opts);
+  let data = {};
+  try { data = await r.json(); } catch (e) { /* ignore */ }
+  if (!r.ok) { toast(data.message || data.error || "Erreur " + r.status, "error"); throw new Error("api"); }
+  return data;
+}
+function toast(msg, kind = "info", ms = 6000) {
+  const el = document.createElement("div");
+  el.className = "toast " + kind;
+  el.textContent = msg;
+  $("#toasts").appendChild(el);
+  setTimeout(() => el.remove(), ms);
+}
+
+async function loadUsers() {
+  const data = await api("/api/admin/users");
+  const rows = $("#userRows");
+  rows.innerHTML = "";
+  for (const u of data.users) {
+    const rem = u.quota_bytes - u.used_bytes;
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td><b>${u.username}</b>${u.is_admin ? " 👑" : ""}</td>
+      <td><input type="number" step="0.5" min="0" value="${(u.quota_bytes / 1024 ** 3).toFixed(1)}" data-quota="${u.id}" style="width:80px"></td>
+      <td>${fmtSize(u.used_bytes)}</td>
+      <td style="color:${rem < 0 ? "var(--err)" : ""}">${fmtSize(rem)}</td>
+      <td>${u.is_admin ? "oui" : "non"}</td>
+      <td>
+        <button onclick="saveQuota(${u.id})">💾 Quota</button>
+        <button onclick="recalc(${u.id})">🔄 Recalculer</button>
+        <button onclick="resetPwd(${u.id}, '${u.username}')">🔑</button>
+        <button onclick="toggleAdmin(${u.id}, ${u.is_admin ? 0 : 1})">👑</button>
+        <button class="danger" onclick="delUser(${u.id}, '${u.username}')">🗑️</button>
+      </td>`;
+    rows.appendChild(tr);
+  }
+}
+async function saveQuota(id) {
+  const v = document.querySelector(`[data-quota="${id}"]`).value;
+  await api("/api/admin/users/" + id, { method: "POST", json: { quota_gb: +v } });
+  toast("Quota mis à jour (peut devenir négatif pour l'utilisateur)", "success");
+  loadUsers();
+}
+async function recalc(id) {
+  const d = await api("/api/admin/recalc_quota/" + id, { method: "POST" });
+  toast("Espace recalculé : " + fmtSize(d.used_bytes), "success");
+  loadUsers();
+}
+async function resetPwd(id, name) {
+  const p = prompt("Nouveau mot de passe pour " + name + " :");
+  if (!p) return;
+  await api("/api/admin/users/" + id, { method: "POST", json: { password: p } });
+  toast("Mot de passe changé", "success");
+}
+async function toggleAdmin(id, val) {
+  await api("/api/admin/users/" + id, { method: "POST", json: { is_admin: !!val } });
+  loadUsers();
+}
+async function delUser(id, name) {
+  if (!confirm("Supprimer le compte " + name + " ? (les fichiers restent sur le disque)")) return;
+  await api("/api/admin/users/" + id + "/delete", { method: "POST" });
+  loadUsers();
+}
+
+async function loadSettings() {
+  const s = await api("/api/admin/settings");
+  const f = $("#settingsForm");
+  f.inactivity_minutes.value = s.inactivity_minutes;
+  f.window_start.value = s.window_start;
+  f.window_end.value = s.window_end;
+  f.esp32_url.value = s.esp32_url || "";
+  f.esp32_token.value = s.esp32_token || "";
+  if (s.disk_free) {
+    $("#diskInfo").textContent =
+      `Disque : ${fmtSize(s.disk_free.total_bytes - s.disk_free.free_bytes)} utilisés sur ` +
+      `${fmtSize(s.disk_free.total_bytes)} (libre : ${fmtSize(s.disk_free.free_bytes)})`;
+  }
+}
+
+async function loadAdminTasks() {
+  const data = await api("/api/admin/tasks");
+  const rows = $("#adminTaskRows");
+  rows.innerHTML = "";
+  $("#btnPauseTasks").disabled = false;
+  for (const t of data.tasks) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${t.id}</td><td>${t.username}</td><td>${t.kind}</td>
+      <td>${t.status}</td><td>${t.progress ? t.progress.toFixed(0) + "%" : "—"}</td>`;
+    rows.appendChild(tr);
+  }
+  if (!data.ffmpeg) toast("⚠️ ffmpeg est introuvable sur ce serveur : les tâches échoueront.", "error", 15000);
+}
+
+async function loadActivity() {
+  const data = await api("/api/admin/activity");
+  $("#activityRows").innerHTML = data.activity.map(a =>
+    `<tr><td>${fmtDate(a.ts)}</td><td>${a.username || "système"}</td>
+     <td>${a.action}</td><td class="muted">${a.detail || ""}</td></tr>`).join("");
+}
+
+async function powerAction(action, msg) {
+  const d = await api("/api/admin/power", { method: "POST", json: { action } });
+  $("#adminPowerMsg").textContent = msg || d.note || (d.ok ? "OK" : "Échec (ESP32 injoignable ?)");
+  toast($("#adminPowerMsg").textContent, d.ok === false ? "error" : "success");
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  loadUsers(); loadSettings(); loadAdminTasks(); loadActivity();
+
+  $("#createUser").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    await api("/api/admin/users", { method: "POST", json: {
+      username: f.username.value, password: f.password.value,
+      quota_gb: +f.quota_gb.value, is_admin: f.is_admin.checked } });
+    toast("Compte créé", "success");
+    f.reset(); loadUsers();
+  };
+  $("#settingsForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    await api("/api/admin/settings", { method: "POST", json: {
+      inactivity_minutes: f.inactivity_minutes.value,
+      window_start: f.window_start.value, window_end: f.window_end.value,
+      esp32_url: f.esp32_url.value.trim(), esp32_token: f.esp32_token.value.trim() } });
+    toast("Réglages enregistrés", "success");
+  };
+  $("#pwShutdown").onclick = () => confirm("Éteindre le PC après les tâches actives ?") &&
+    powerAction("shutdown");
+  $("#pwShutdownNow").onclick = () => confirm("Éteindre IMMÉDIATEMENT le serveur ?") &&
+    powerAction("shutdown_now");
+  $("#pwForce").onclick = () => confirm("Arrêt forcé : l'ESP32 maintiendra le bouton 6 s. Continuer ?") &&
+    powerAction("force_off");
+  $("#pwWakeSet").onclick = () => powerAction("wake_schedule", "Réveil programmé à 7h00");
+  $("#pwWakeClear").onclick = () => powerAction("wake_clear", "Réveil annulé");
+  $("#pwPing").onclick = () => powerAction("esp_ping", "ESP32 joignable ✓");
+  $("#btnPauseTasks").onclick = async () => {
+    await api("/api/admin/tasks_pause", { method: "POST", json: { paused: true } });
+    toast("Tâches en pause", "success"); loadAdminTasks();
+  };
+  $("#btnResumeTasks").onclick = async () => {
+    await api("/api/admin/tasks_pause", { method: "POST", json: { paused: false } });
+    toast("Tâches relancées", "success"); loadAdminTasks();
+  };
+  setInterval(() => { loadAdminTasks(); }, 10000);
+});
