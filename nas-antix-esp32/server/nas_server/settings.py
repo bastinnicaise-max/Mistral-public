@@ -12,6 +12,14 @@ _DEFAULTS = {
     "last_activity": "0",
     "poweroff_sent": "0",
     "esp_shutdown_request": "0",
+    "disk_margin_mb": "500",
+    "trash_days": "30",
+    "suggest_unused_days": "90",
+    "weather_lat": "50.85",
+    "weather_lon": "4.35",
+    "weather_city": "",
+    "weather_cache": "",
+    "weather_err_ts": "0",
 }
 
 
@@ -52,6 +60,11 @@ def all_admin():
         "esp32_url",
         "esp32_token",
         "tasks_paused",
+        "disk_margin_mb",
+        "trash_days",
+        "weather_lat",
+        "weather_lon",
+        "weather_city",
     ]
     return {k: get(k, _DEFAULTS.get(k, "")) for k in keys}
 

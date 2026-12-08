@@ -66,10 +66,47 @@ CREATE TABLE IF NOT EXISTS trash_items(
   user_id INTEGER NOT NULL,
   orig_path TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS dl_links(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  url TEXT NOT NULL,
+  status TEXT DEFAULT 'pending',
+  title TEXT DEFAULT '',
+  error TEXT DEFAULT '',
+  dir TEXT DEFAULT '',
+  task_id INTEGER DEFAULT 0,
+  size INTEGER DEFAULT 0,
+  created INTEGER NOT NULL,
+  updated INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS favorites(
+  user_id INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  PRIMARY KEY(user_id, path)
+);
+CREATE TABLE IF NOT EXISTS markers(
+  user_id INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  color TEXT DEFAULT 'red',
+  PRIMARY KEY(user_id, path)
+);
+CREATE TABLE IF NOT EXISTS file_stats(
+  user_id INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  size INTEGER DEFAULT 0,
+  mtime INTEGER DEFAULT 0,
+  last_open INTEGER DEFAULT 0,
+  PRIMARY KEY(user_id, path)
+);
 CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, read);
+CREATE INDEX IF NOT EXISTS idx_links_user ON dl_links(user_id, status);
 """
+
+_MIGRATIONS = [
+    "ALTER TABLE trash_items ADD COLUMN trashed_at INTEGER DEFAULT 0",
+]
 
 
 def init(db_path):
@@ -80,6 +117,11 @@ def init(db_path):
     _CONN.execute("PRAGMA journal_mode=WAL")
     with _LOCK:
         _CONN.executescript(SCHEMA)
+        for stmt in _MIGRATIONS:
+            try:
+                _CONN.execute(stmt)
+            except sqlite3.OperationalError:
+                pass
         _CONN.commit()
 
 

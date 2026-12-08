@@ -6,7 +6,9 @@
   <nav>
     <button data-view="files" class="tab active">📁 Fichiers</button>
     <button data-view="gallery" class="tab">🖼️ Galerie</button>
+    <button data-view="links" class="tab">⬇️ Liens</button>
     <button data-view="tasks" class="tab">⚙️ Tâches</button>
+    <button data-view="favorites" class="tab">⭐ Favoris</button>
     <button data-view="trash" class="tab">🗑️ Corbeille</button>
     {% if user.is_admin %}<a class="tab" href="/admin">👑 Admin</a>{% endif %}
   </nav>
@@ -33,6 +35,10 @@
     </div>
     <div id="breadcrumb" class="crumbs"></div>
     <div id="progressArea" class="hidden"></div>
+    <details id="suggBox" class="suggbox">
+      <summary>💡 Suggestions pour libérer de l'espace <button id="btnSuggRefresh" onclick="event.preventDefault(); loadSuggestions(true)">Analyser</button></summary>
+      <div id="suggList"><span class="muted">Cliquez sur « Analyser ».</span></div>
+    </details>
     <table class="filelist">
       <thead><tr><th></th><th></th><th>Nom</th><th>Taille</th><th>Modifié</th><th>Actions</th></tr></thead>
       <tbody id="fileRows"></tbody>
@@ -50,14 +56,61 @@
     <div id="galleryGrid" class="grid"></div>
   </section>
 
+  <!-- LIENS YT-DLP -->
+  <section id="view-links" class="hidden">
+    <div class="stack linkform">
+      <label>Liens à télécharger (un par ligne — YouTube, etc.)
+        <textarea id="dlUrls" rows="4" placeholder="https://www.youtube.com/watch?v=…"></textarea>
+      </label>
+      <div class="row">
+        <label>Dossier de destination <input id="dlDir" value="Téléchargements"></label>
+        <label>Qualité
+          <select id="dlQuality">
+            <option value="best">La meilleure</option>
+            <option value="1080">≤ 1080p</option>
+            <option value="720" selected>≤ 720p</option>
+            <option value="480">≤ 480p</option>
+            <option value="audio">Audio seul (mp3)</option>
+          </select>
+        </label>
+        <label><input type="checkbox" id="dlCompress" onchange="document.getElementById('dlCompressOpts').classList.toggle('hidden', !this.checked)">
+          Compresser chaque vidéo après son téléchargement</label>
+      </div>
+      <div id="dlCompressOpts" class="hidden row">
+        <label>Format <select id="dlCfmt"><option>mp4</option><option>mkv</option><option>webm</option></select></label>
+        <label>Largeur <input id="dlCscale" type="number" placeholder="0 = inchangée"></label>
+        <label>CRF <input id="dlCcrf" type="number" value="26"></label>
+        <span class="muted">Le fichier téléchargé n'est remplacé que si la version compressée est plus petite.</span>
+      </div>
+      <div class="row">
+        <button id="btnDlAdd">➕ Ajouter et mettre en file</button>
+        <span id="dlInfo" class="muted"></span>
+      </div>
+    </div>
+    <table class="filelist">
+      <thead><tr><th>Titre / URL</th><th>Statut</th><th>Taille</th><th>Détail</th><th></th></tr></thead>
+      <tbody id="dlRows"></tbody>
+    </table>
+    <p class="muted">Un téléchargement et une conversion tournent en parallèle ; les téléchargements suivants attendent la fin des compressions demandées. Si votre quota passe en négatif, la file affiche « Libérez de l'espace pour continuer ».</p>
+  </section>
+
+  <!-- FAVORIS -->
+  <section id="view-favorites" class="hidden">
+    <table class="filelist">
+      <thead><tr><th></th><th>Nom</th><th>Taille</th><th>Modifié</th><th>Actions</th></tr></thead>
+      <tbody id="favRows"></tbody>
+    </table>
+    <div id="favEmpty" class="muted center hidden">Aucun favori — cliquez sur ☆ dans la liste des fichiers.</div>
+  </section>
+
   <!-- TACHES -->
   <section id="view-tasks" class="hidden">
     <div id="windowInfo" class="muted"></div>
     <table class="filelist">
-      <thead><tr><th>#</th><th>Fichier</th><th>Statut</th><th>Position</th><th>Restant (est.)</th><th>Progression</th><th>Message</th><th></th></tr></thead>
+      <thead><tr><th>#</th><th>Fichier</th><th>Type</th><th>Statut</th><th>Position</th><th>Restant (est.)</th><th>Fin prévue</th><th>Progression</th><th>Message</th><th></th></tr></thead>
       <tbody id="taskRows"></tbody>
     </table>
-    <p class="muted">Estimation basée sur la vitesse ffmpeg mesurée en direct ; hors fenêtre de travail, le temps restant s'ajoute à la reprise à 7 h.</p>
+    <p class="muted">Estimations basées sur la vitesse ffmpeg mesurée en direct et la vitesse du téléchargement en cours ; hors fenêtre de travail (pause nocturne), la fin prévue est recalculée avec la reprise à 7 h.</p>
   </section>
 
   <!-- CORBEILLE -->
@@ -67,9 +120,10 @@
       <span id="trashInfo" class="muted"></span>
     </div>
     <table class="filelist">
-      <thead><tr><th>Nom d'origine</th><th>Taille</th><th>Supprimé le</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Nom d'origine</th><th>Taille</th><th>Supprimé le</th><th>Purge auto</th><th>Actions</th></tr></thead>
       <tbody id="trashRows"></tbody>
     </table>
+    <p class="muted">Le contenu de la corbeille compte dans votre quota et sera supprimé automatiquement après le délai indiqué.</p>
   </section>
 </main>
 

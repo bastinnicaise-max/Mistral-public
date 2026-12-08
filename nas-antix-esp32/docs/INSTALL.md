@@ -31,8 +31,9 @@ sudo bash scripts/install_antix.sh --with-libreoffice
 
 Le script est **idempotent** (relançable sans perte) et s'occupe de tout :
 
-- installe `python3-flask`, `ffmpeg`, `sudo`, `curl` (et LibreOffice avec
-  `--with-libreoffice`, sinon il le propose en cours d'installation) ;
+- installe `python3-flask`, `ffmpeg`, `sudo`, `curl`, `yt-dlp` (téléchargements
+  de liens YouTube & co ; et LibreOffice avec `--with-libreoffice`, sinon il le
+  propose en cours d'installation) ;
 - crée l'utilisateur de service `nas` et lui donne le droit d'éteindre le PC
   (`/etc/sudoers.d/nas-poweroff`) ;
 - copie l'application dans `/opt/nas-server`, crée l'arborescence sur
@@ -44,7 +45,8 @@ Le script est **idempotent** (relançable sans perte) et s'occupe de tout :
   lance le serveur.
 
 > Sans LibreOffice, l'option de conversion de documents est simplement masquée
-> dans l'interface ; tout le reste (ffmpeg) fonctionne pareil.
+> dans l'interface ; sans yt-dlp, c'est la boîte de liens (téléchargements) qui
+> est désactivée. Tout le reste (ffmpeg) fonctionne pareil.
 > Désinstallation propre : `sudo bash scripts/install_antix.sh --uninstall`
 > (les données sont conservées).
 

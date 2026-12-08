@@ -77,7 +77,72 @@ proposés** : le serveur sonne les encodeurs disponibles au démarrage
 Les tâches s'exécutent **entre 7 h et 18 h** (réglable par l'admin) avec une
 barre de progression. Hors fenêtre, elles sont **mises en pause** puis
 reprises le lendemain : si le PC est éteint, l'ESP32 le rallume à 7 h. Vous
-pouvez annuler une tâche en attente ou en cours.
+pouvez annuler une tâche en attente ou en cours. Le tableau de bord affiche
+aussi l'**heure de fin prévue** (calculée en tenant compte de la pause
+nocturne) et les messages d'attente (quota dépassé, disque plein…).
+
+## Télécharger des vidéos (boîte de liens yt-dlp)
+
+Onglet « ⬇️ Liens » : collez une ou plusieurs URLs (une par ligne), choisissez
+la qualité (best / ≤1080p / ≤720p / ≤480p / audio seul mp3) et un dossier de
+destination (par défaut `Téléchargements`). Chaque lien devient une tâche :
+
+- la progression s'affiche en direct, **un téléchargement et une conversion
+  peuvent tourner en parallèle** ;
+- **reprise automatique** : après une coupure ou un redémarrage du PC, le
+  téléchargement reprend là où il s'était arrêté (fichier `.part` conservé) ;
+- en cas d'échec, le lien reste dans la boîte avec l'erreur : bouton
+  « ↻ Relancer » pour reprendre au même endroit ;
+- les liens téléchargés sont grisés/barrés et peuvent être retirés de la liste ;
+- option **« Compresser chaque vidéo après son téléchargement »** : une tâche
+  de compression est enchaînée automatiquement (format, largeur, CRF au
+  choix) — le fichier téléchargé n'est remplacé **que si le résultat est plus
+  petit** ; les téléchargements suivants attendent la fin des compressions de
+  votre compte.
+
+## Quota négatif et disque plein
+
+- Un téléchargement, un zip ou une conversion peut faire dépasser votre
+  allocation : le fichier passe quand même et votre restant devient
+  **négatif** (comme quand l'admin réduit le quota). Vous pouvez tout consulter
+  et supprimer ; les nouvelles opérations qui grossissent affichent
+  « Libérez de l'espace pour continuer » au lieu d'une ETA, et reprennent dès
+  que vous repassez au positif (par exemple après une compression qui
+  remplace un gros fichier). Toute tâche reste **annulable**.
+- Si c'est le **disque physique** qui est presque plein (marge réglable par
+  l'admin, 500 Mo par défaut), plus aucune opération qui grossit n'est lancée,
+  quel que soit le quota des comptes.
+
+## Suggestions pour libérer de l'espace
+
+En haut de l'onglet Fichiers, le panneau « 💡 Suggestions » analyse votre
+espace (bouton « Analyser », résultat mis en cache 30 min) et vous propose :
+
+- 🗑️ la taille de votre **corbeille** (qui compte dans votre quota) avec vidage
+  en un clic, et l'avertissement des fichiers qui seront **purgés
+  automatiquement après 30 jours** (réglable) ;
+- 🕰️ vos fichiers **non ouverts depuis plus de 90 jours** (l'ouverture est
+  mémorisée quand vous les consultez ou les téléchargez) ;
+- 👯 les **doublons potentiels** (même taille + même empreinte) — gardez-en un,
+  supprimez les autres ;
+- 📉 si vous approchez de la limite : vos **fichiers les plus volumineux** ;
+- 🎞️ les **vidéos à compresser** avec le gain estimé, lançables d'un clic.
+
+## Petits plus
+
+- **Favoris** ⭐ : étoilez un fichier (bouton ☆ dans la liste) puis retrouvez-les
+  dans l'onglet ⭐ Favoris (ouverture/téléchargement direct).
+- **Marqueurs colorés** 🔴🟠🟢🔵 : petit sélecteur à côté de chaque fichier pour
+  le repérer visuellement (le point de couleur s'affiche devant le nom).
+- **Zip en tâche** : « 🗜️ Dossier (.zip) » et « Télécharger la sélection »
+  créent maintenant une **tâche de la file** (progression, annulation, ETA)
+  qui dépose l'archive dans votre espace — elle compte dans votre quota.
+- **Corbeille** : les fichiers s'y visionnent et s'y téléchargent normalement
+  (boutons Voir / ⬇️), la purge automatique (30 jours) est indiquée ligne par
+  ligne, et leur taille compte dans votre quota jusqu'au vidage.
+- **Météo** : la page de connexion affiche la météo du lieu configuré par
+  l'admin (Open-Meteo, sans clé API ; interrogé au maximum toutes les 30 min,
+  côté serveur).
 
 **Reprise après interruption** : une mise en pause nocturne ne perd rien
 (le processus est gelé puis relancé). Après un **redémarrage** du PC, la partie

@@ -42,6 +42,24 @@ relais branché sur le bouton power.
   l'ESP32 ; arrêt forcé réservé à l'admin
 - Liens de partage temporaires, notifications, journal d'activité, page admin
   complète (comptes, quotas, réglages, alimentation, tâches)
+- **Téléchargements yt-dlp** : collez une liste de liens, chaque vidéo est
+  téléchargée dans votre espace (qualité au choix, reprise automatique après
+  coupure/redémarrage via les fichiers `.part`), avec compression optionnelle
+  enchaînée après chaque téléchargement ; un téléchargement et une conversion
+  tournent en parallèle, et les téléchargements suivants attendent la fin des
+  compressions demandées
+- **Quota intelligent** : si un téléchargement/zip/conversion fait dépasser
+  l'allocation, le fichier passe quand même et le restant devient négatif ; les
+  nouvelles opérations qui grossissent affichent « Libérez de l'espace pour
+  continuer » jusqu'à retour à la normale (tâches toujours annulables). Si c'est
+  le **disque** qui est presque plein (marge réglable), plus aucune opération
+  n'est lancée
+- **Suggestions d'espace** : corbeille à vider / purge à venir (30 jours),
+  fichiers inutilisés depuis X jours, doublons détectés, fichiers les plus gros,
+  vidéos à compresser — avec actions en un clic
+- **Favoris ⭐, marqueurs colorés, zip en tâche** (en file d'attente, annulable,
+  compte dans le quota) et **météo sur la page de connexion** (Open-Meteo,
+  cachée 30 min côté serveur)
 
 **ESP32-S3 (relais sur le bouton power)**
 - Surveille le PC toutes les **5 s** ; page web d'accueil : PC éteint →

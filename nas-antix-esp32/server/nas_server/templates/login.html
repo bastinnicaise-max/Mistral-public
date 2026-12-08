@@ -5,6 +5,12 @@
   <form class="login-card" method="post" action="/login">
     <h1>🖥️ Mon NAS</h1>
     <p class="muted">Espace privé — connexion requise</p>
+    {% if weather %}
+    <div class="weather">
+      {% if weather.city %}<b>{{ weather.city }}</b> — {% endif %}
+      {{ weather.text }} · {{ weather.temp }}°C · vent {{ weather.wind }} km/h
+    </div>
+    {% endif %}
     {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
     <label>Pseudo
       <input name="username" autocomplete="username" required autofocus>

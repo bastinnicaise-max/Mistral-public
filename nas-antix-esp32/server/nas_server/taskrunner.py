@@ -7,6 +7,7 @@ import subprocess
 import threading
 import time
 import traceback
+import zipfile
 
 from . import config, db, paths
 from . import settings as app_settings
@@ -14,7 +15,22 @@ from . import settings as app_settings
 FFMPEG = None
 FFPROBE = None
 LIBREOFFICE = None
+YTDLP = None
 ENCODERS = set()
+
+GATE_MSGS = {
+    "Libérez de l'espace pour continuer",
+    "Disque presque plein : tâche en attente",
+    "En attente : conversions de cet utilisateur en cours",
+}
+
+DL_SELECTORS = {
+    "best": "bv*+ba/b",
+    "1080": "bv*[height<=1080]+ba/b[height<=1080]",
+    "720": "bv*[height<=720]+ba/b[height<=720]",
+    "480": "bv*[height<=480]+ba/b[height<=480]",
+    "audio": "ba/b",
+}
 
 AUDIO_DEFAULTS = {
     "mp3": ("libmp3lame", ".mp3"),
@@ -67,6 +83,18 @@ EXT_FORMAT = {".mp4": "mp4", ".mov": "mov", ".mkv": "matroska", ".webm": "webm",
               ".avi": "avi", ".flv": "flv", ".mp3": "mp3", ".wav": "wav",
               ".ogg": "ogg", ".flac": "flac", ".m4a": "ipod", ".opus": "ogg"}
 
+
+def disk_free_bytes():
+    try:
+        st = os.statvfs(config.get("data_root"))
+        return st.f_bavail * st.f_frsize
+    except OSError:
+        return 0
+
+
+def disk_margin():
+    return app_settings.get_int("disk_margin_mb", 500) * 1024 * 1024
+
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tiff", ".avif"}
 AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".opus", ".wma", ".aac", ".aiff", ".mka"}
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".avi", ".mov", ".flv", ".wmv", ".mpg", ".mpeg", ".ts", ".3gp", ".m4v"}
@@ -79,11 +107,13 @@ ARCHIVE_EXTS = {".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".iso"}
 
 
 def init_tools():
-    global FFMPEG, FFPROBE, LIBREOFFICE, ENCODERS
+    global FFMPEG, FFPROBE, LIBREOFFICE, YTDLP, ENCODERS
     FFMPEG = shutil.which(config.get("ffmpeg_path")) or shutil.which("ffmpeg")
     FFPROBE = shutil.which(config.get("ffprobe_path")) or shutil.which("ffprobe")
     LIBREOFFICE = shutil.which("libreoffice") or shutil.which("soffice")
+    YTDLP = shutil.which("yt-dlp")
     ENCODERS = _probe_encoders()
+    print("[nas] yt-dlp : %s" % (YTDLP or "absent (téléchargements désactivés)"))
     if FFMPEG:
         missing = [c for c in ("libx264", "aac", "libmp3lame") if c not in ENCODERS]
         print("[nas] ffmpeg %s (%d encodeurs)" % (
@@ -122,6 +152,7 @@ def capabilities():
     return {
         "ffmpeg": bool(FFMPEG),
         "doc_convert": bool(LIBREOFFICE),
+        "ytdlp": bool(YTDLP),
         "video": {fmt: format_ok("video", fmt) for fmt in FORMAT_REQUIREMENTS["video"]},
         "audio": {fmt: format_ok("audio", fmt) for fmt in FORMAT_REQUIREMENTS["audio"]},
         "photo": {fmt: format_ok("photo", fmt) for fmt in FORMAT_REQUIREMENTS["photo"]},
@@ -331,6 +362,19 @@ def recover_after_boot():
         dst = t["dst"] or ""
         dur = p.get("duration_ms") or 0
         prog = t["progress"] or 0
+        if t["kind"] == "download":
+            # yt-dlp reprend tout seul le fichier .part laissé sur le disque
+            db.ex("UPDATE tasks SET status='pending', pid=0, message=? WHERE id=?",
+                  ("Reprise du téléchargement après redémarrage", t["id"]))
+            db.notify(t["user_id"],
+                      "Téléchargement #%d : reprise après redémarrage du serveur "
+                      "(le fichier partiel est conservé)." % t["id"])
+            continue
+        if t["kind"] == "zip":
+            _rm(dst + ".part")
+            db.ex("UPDATE tasks SET status='pending', pid=0, progress=0, "
+                  "message='Reprise : création du zip depuis le début' WHERE id=?", (t["id"],))
+            continue
         resumable = (t["kind"] in ("convert", "compress", "cut")
                      and p.get("media_kind") == "video" and dur > 0
                      and 3 <= prog < 97)
@@ -387,40 +431,137 @@ def in_window():
     return app_settings.get_float("window_start", 7) <= h < app_settings.get_float("window_end", 18)
 
 
+def _today_at(ts, hour):
+    lt = time.localtime(ts)
+    return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, int(hour),
+                        int((hour % 1) * 60), 0, 0, 0, -1))
+
+
+def _next_window_start(ts, w_start):
+    nxt = _today_at(ts, w_start)
+    if nxt <= ts:
+        nxt += 86400
+    return nxt
+
+
+def project_wall_ts(work_seconds):
+    """Timestamp prévu de fin d'une charge de travail (secondes effectives),
+    en tenant compte de la pause nocturne (hors fenêtre 7h-18h)."""
+    w_start = app_settings.get_float("window_start", 7)
+    w_end = app_settings.get_float("window_end", 18)
+    remaining = float(max(0.0, work_seconds))
+    cur = time.time()
+    for _ in range(400):
+        h = time.localtime(cur)
+        hour = h.tm_hour + h.tm_min / 60.0
+        if hour < w_start or hour >= w_end:
+            cur = _next_window_start(cur, w_start)
+            continue
+        end_ts = _today_at(cur, w_end)
+        avail = end_ts - cur
+        if remaining <= avail:
+            return cur + remaining
+        remaining -= avail
+        cur = _next_window_start(end_ts, w_start)
+    return cur + remaining
+
+
+def _dl_remaining_seconds(task, now):
+    """Reste estimé d'un téléchargement d'après sa progression et son temps écoulé."""
+    started = task["started"] or now
+    elapsed = max(1.0, now - started)
+    pct = task["progress"] or 0
+    if pct <= 0:
+        return None
+    return max(0.0, elapsed * (100.0 - pct) / pct)
+
+
 def queue_view(user_id=None):
-    """File ordonnée (en cours d'abord, puis en attente par id) + ETA."""
+    """File ordonnée (téléchargements et encodages suivent deux couloirs
+    parallèles) + ETA en temps de travail + heure de fin prévue (pause nocturne
+    incluse)."""
     speed = float(app_settings.get("encode_speed", 1.5) or 1.5)
     rows = db.q("SELECT * FROM tasks WHERE status IN ('running','pending') ORDER BY "
                 "CASE WHEN status='running' THEN 0 ELSE 1 END, id")
-    clock = 0.0
+    now = time.time()
+    dl_clock = 0.0
+    enc_clock = 0.0
+    dl_pos = 0
+    enc_pos = 0
     out = []
-    for i, t in enumerate(rows):
+    for t in rows:
         p = t["params"] if isinstance(t["params"], dict) else json.loads(t["params"])
-        dur = (p.get("duration_ms") or 0) / 1000.0
+        is_dl = t["kind"] == "download"
         if t["status"] == "running":
-            done = (t["progress"] or 0) / 100.0 * dur
-            remaining = max(0.0, dur - done)
-            own_eta = remaining / max(speed, 0.1)
-            clock = own_eta
             pos = 1
+            if is_dl:
+                own = _dl_remaining_seconds(t, now)
+                dl_clock = own or 0.0
+            else:
+                dur = (p.get("duration_ms") or 0) / 1000.0
+                done = (t["progress"] or 0) / 100.0 * dur
+                remaining = max(0.0, dur - done)
+                own = remaining / max(speed, 0.1)
+                enc_clock = own
         else:
-            own_eta = clock + dur / max(speed, 0.1)
-            clock = own_eta
-            pos = i + 1
+            if is_dl:
+                dl_pos += 1
+                pos = dl_pos + 1
+                own = None  # durée inconnue avant le début du téléchargement
+            else:
+                enc_pos += 1
+                pos = enc_pos + 1
+                dur = (p.get("duration_ms") or 0) / 1000.0
+                own = enc_clock + dur / max(speed, 0.1)
+                enc_clock = own
         if user_id is not None and t["user_id"] != user_id:
             continue
-        out.append({"id": t["id"], "position": pos, "eta_seconds": int(own_eta),
-                    "eta_total_seconds": int(clock)})
+        wall_ts = int(project_wall_ts(own)) if own is not None else None
+        out.append({"id": t["id"], "position": pos, "kind": t["kind"],
+                    "eta_seconds": int(own) if own is not None else None,
+                    "eta_wall_ts": wall_ts})
     return out
 
 
 def worker_loop():
+    last_purge = 0.0
     while True:
         time.sleep(2)
         try:
             _worker_tick()
+            if time.time() - last_purge > 3600:
+                last_purge = time.time()
+                purge_old_trash()
         except Exception:
             traceback.print_exc()
+
+
+def _task_gate(task):
+    """None si la tâche peut démarrer, sinon la raison (affichée à l'utilisateur)."""
+    kind = task["kind"]
+    p = task["params"] if isinstance(task["params"], dict) else json.loads(task["params"])
+    adds_size = (kind in ("download", "zip", "document")
+                 or (kind in ("convert", "compress", "cut") and not p.get("replace_original")))
+    if adds_size:
+        u = db.get_user(task["user_id"])
+        if u and u["quota_bytes"] - u["used_bytes"] <= 0:
+            return "Libérez de l'espace pour continuer"
+        estimate = 0
+        if kind == "zip":
+            estimate = int(p.get("_total_bytes") or 0)
+        elif kind in ("convert", "compress", "cut", "document") and task["src"]:
+            try:
+                estimate = os.path.getsize(task["src"])
+            except OSError:
+                estimate = 0
+        if disk_free_bytes() < disk_margin() + estimate:
+            return "Disque presque plein : tâche en attente"
+    if kind == "download":
+        n = db.q1("SELECT COUNT(*) AS n FROM tasks WHERE user_id=? AND status IN ('pending','running') "
+                  "AND kind IN ('convert','compress','cut','document')", (task["user_id"],))["n"]
+        if n:
+            return "En attente : conversions de cet utilisateur en cours"
+    return None
 
 
 def _worker_tick():
@@ -429,17 +570,35 @@ def _worker_tick():
         pause_all()
         return
     resume_all()
-    running = db.q1("SELECT COUNT(*) AS n FROM tasks WHERE status='running'")["n"]
-    if running:
-        return
-    task = db.q1("SELECT * FROM tasks WHERE status='pending' ORDER BY id LIMIT 1")
-    if task:
+    pend = db.q("SELECT * FROM tasks WHERE status='pending' ORDER BY id")
+    for task in pend:
+        reason = _task_gate(task)
+        if reason and task["message"] != reason:
+            db.ex("UPDATE tasks SET message=? WHERE id=?", (reason, task["id"]))
+        elif not reason and task["message"] in GATE_MSGS:
+            db.ex("UPDATE tasks SET message='' WHERE id=?", (task["id"],))
+
+    running_dl = db.q1("SELECT COUNT(*) AS n FROM tasks WHERE status='running' AND kind='download'")["n"]
+    running_enc = db.q1("SELECT COUNT(*) AS n FROM tasks WHERE status='running' AND kind!='download'")["n"]
+
+    if running_dl == 0:
+        task = next((t for t in pend if t["kind"] == "download" and not _task_gate(t)), None)
+        if task:
+            _start_download(task)
+            return
+    if running_enc == 0:
+        task = next((t for t in pend if t["kind"] != "download" and not _task_gate(t)), None)
+        if not task:
+            return
         if task["kind"] == "document":
             if LIBREOFFICE:
                 _start_document(task)
             else:
                 db.ex("UPDATE tasks SET status='failed', message='LibreOffice absent', "
                       "finished=? WHERE id=?", (int(time.time()), task["id"]))
+            return
+        if task["kind"] == "zip":
+            _start_zip(task)
             return
         if not FFMPEG:
             db.ex("UPDATE tasks SET status='failed', message='ffmpeg absent', finished=? WHERE id=?",
@@ -448,6 +607,302 @@ def _worker_tick():
                       kind="error")
             return
         _start_task(task)
+
+
+# --- téléchargements yt-dlp ----------------------------------------------
+
+def _add_used_raw(user_id, delta):
+    """Ajoute de l'espace utilisé SANS plafonner à 0 : le quota restant peut
+    devenir négatif (comme quand l'admin réduit l'allocation)."""
+    db.ex("UPDATE users SET used_bytes = used_bytes + ? WHERE id=?", (delta, user_id))
+
+
+def _safe_size(fp):
+    try:
+        return os.path.getsize(fp)
+    except OSError:
+        return 0
+
+
+def _dir_snapshot(path):
+    snap = {}
+    for dirpath, _dirnames, filenames in os.walk(path):
+        for fn in filenames:
+            fp = os.path.join(dirpath, fn)
+            sz = _safe_size(fp)
+            if sz:
+                snap[fp] = sz
+    return snap
+
+
+def _tree_size(path):
+    """Taille totale d'un fichier ou d'un dossier."""
+    if os.path.isfile(path):
+        return _safe_size(path)
+    total = 0
+    for dirpath, _dirnames, filenames in os.walk(path):
+        for fn in filenames:
+            total += _safe_size(os.path.join(dirpath, fn))
+    return total
+
+
+def _start_download(task):
+    if not YTDLP:
+        db.ex("UPDATE tasks SET status='failed', message='yt-dlp absent', finished=? WHERE id=?",
+              (int(time.time()), task["id"]))
+        p = task["params"] if isinstance(task["params"], dict) else json.loads(task["params"])
+        if p.get("link_id"):
+            db.ex("UPDATE dl_links SET status='error', error='yt-dlp absent sur le serveur', "
+                  "updated=? WHERE id=?", (int(time.time()), p["link_id"]))
+        return
+    p = task["params"] if isinstance(task["params"], dict) else json.loads(task["params"])
+    out_dir = p.get("dest_dir_abs") or paths.user_root(
+        db.get_user(task["user_id"])["username"])
+    os.makedirs(out_dir, exist_ok=True)
+    quality = p.get("quality") or "best"
+    args = [YTDLP, "--newline", "--no-playlist", "--continue", "--retries", "5",
+            "--no-simulate", "--print", "after_move:filepath",
+            "-f", DL_SELECTORS.get(quality, DL_SELECTORS["best"]),
+            "-o", os.path.join(out_dir, "%(title).100s.%(ext)s")]
+    if quality == "audio":
+        args += ["-x", "--audio-format", p.get("audio_format") or "mp3", "--audio-quality", "0"]
+    args += [p["url"]]
+
+    before = _dir_snapshot(out_dir)
+    db.ex("UPDATE tasks SET status='running', pid=-1, started=?, progress=0, message='' WHERE id=?",
+          (int(time.time()), task["id"]))
+    if p.get("link_id"):
+        db.ex("UPDATE dl_links SET status='active', error='', updated=? WHERE id=?",
+              (int(time.time()), p["link_id"]))
+    os.makedirs(paths.logs_dir(), exist_ok=True)
+    log_f = open(os.path.join(paths.logs_dir(), "task_%d.log" % task["id"]), "wb")
+    try:
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=log_f,
+                                start_new_session=True)
+    except Exception as exc:
+        db.ex("UPDATE tasks SET status='failed', message=?, finished=? WHERE id=?",
+              (str(exc)[:300], int(time.time()), task["id"]))
+        if p.get("link_id"):
+            db.ex("UPDATE dl_links SET status='error', error=?, updated=? WHERE id=?",
+                  (str(exc)[:200], int(time.time()), p["link_id"]))
+        return
+    db.ex("UPDATE tasks SET pid=? WHERE id=?", (proc.pid, task["id"]))
+    threading.Thread(target=_wait_download,
+                     args=(task["id"], proc, log_f, out_dir, before), daemon=True).start()
+
+
+def _wait_download(task_id, proc, log_f, out_dir, before):
+    last_write = 0.0
+    produced_path = None
+    pct = 0.0
+    try:
+        for line in proc.stdout:
+            s = line.strip()
+            if not s:
+                continue
+            if not s.startswith(b"["):
+                produced_path = s.decode("utf-8", "replace").strip()
+                continue
+            m = re.match(rb"\[download\]\s+(\d+(?:\.\d+)?)%", s)
+            if m:
+                pct = float(m.group(1))
+                now = time.time()
+                if now - last_write > 2:
+                    last_write = now
+                    db.ex("UPDATE tasks SET progress=? WHERE id=?",
+                          (round(min(pct, 99.0), 1), task_id))
+        rc = proc.wait()
+    except Exception:
+        rc = -1
+    finally:
+        try:
+            log_f.close()
+        except Exception:
+            pass
+    now_ts = int(time.time())
+    task = db.q1("SELECT * FROM tasks WHERE id=?", (task_id,))
+    if not task or task["status"] not in ("running", "paused"):
+        return
+    p = task["params"] if isinstance(task["params"], dict) else json.loads(task["params"])
+    link_id = p.get("link_id")
+
+    if rc != 0:
+        tail = ""
+        try:
+            with open(os.path.join(paths.logs_dir(), "task_%d.log" % task_id), "rb") as f:
+                tail = f.read()[-500:].decode("utf-8", "replace")
+        except OSError:
+            pass
+        msg = (tail.strip().splitlines() or ["erreur yt-dlp"])[-1][:200]
+        db.ex("UPDATE tasks SET status='failed', message=?, finished=? WHERE id=?",
+              (msg, now_ts, task_id))
+        db.notify(task["user_id"], "Téléchargement échoué : %s (le fichier partiel est "
+                  "conservé ; relancez depuis la boîte de liens pour reprendre)." % msg,
+                  kind="error")
+        if link_id:
+            db.ex("UPDATE dl_links SET status='error', error=?, updated=? WHERE id=?",
+                  (msg, now_ts, link_id))
+        return
+
+    after = _dir_snapshot(out_dir)
+    new_files = {f: sz for f, sz in after.items()
+                 if f not in before and not f.endswith(".part")}
+    if produced_path and produced_path not in new_files and os.path.isfile(produced_path):
+        new_files[produced_path] = _safe_size(produced_path)
+    if not new_files:
+        db.ex("UPDATE tasks SET status='failed', message='aucun fichier téléchargé', "
+              "finished=? WHERE id=?", (now_ts, task_id))
+        if link_id:
+            db.ex("UPDATE dl_links SET status='error', error='aucun fichier téléchargé', "
+                  "updated=? WHERE id=?", (now_ts, link_id))
+        return
+
+    total = sum(new_files.values())
+    _add_used_raw(task["user_id"], total)
+    main_file = max(new_files, key=lambda f: new_files[f])
+    title = os.path.basename(main_file)
+    msg = "Téléchargement terminé : %s" % title
+    db.ex("UPDATE tasks SET status='done', progress=100, dst=?, message=?, finished=? WHERE id=?",
+          (main_file, msg, now_ts, task_id))
+    if link_id:
+        db.ex("UPDATE dl_links SET status='done', title=?, size=?, error='', updated=? WHERE id=?",
+              (title, total, now_ts, link_id))
+    db.notify(task["user_id"], msg, kind="success")
+
+    comp = p.get("compress")
+    if comp and (p.get("quality") or "best") != "audio":
+        cparams = {
+            "mode": "compress", "format": comp.get("format") or "mp4",
+            "media_kind": "video", "replace_original": True, "keep_if_smaller": True,
+            "crf": comp.get("crf") or 26, "scale_width": comp.get("scale_width") or None,
+            "preset": comp.get("preset") or None,
+            "replace_download": True, "download_task": task_id,
+        }
+        if comp.get("vcodec"):
+            cparams["vcodec"] = comp["vcodec"]
+        cparams["duration_ms"] = duration_ms(main_file)
+        new_id = db.ex(
+            "INSERT INTO tasks(user_id,kind,params,status,src,created) VALUES(?,?,?,?,?,?)",
+            (task["user_id"], "compress", json.dumps(cparams), "pending",
+             main_file, now_ts)).lastrowid
+        if link_id:
+            db.ex("UPDATE dl_links SET task_id=? WHERE id=?", (new_id, link_id))
+        db.notify(task["user_id"],
+                  "Compression de « %s » ajoutée à la file (elle ne remplacera le fichier "
+                  "que si le résultat est plus petit)." % title, kind="info")
+
+
+# --- création de zip (tâche one-shot, annulable) ---------------------------
+
+def _collect_zip_files(rel_paths, username):
+    files = []
+    for rel in rel_paths:
+        p = paths.safe_resolve(paths.user_root(username), rel)
+        if os.path.isdir(p):
+            for dirpath, dirnames, filenames in os.walk(p):
+                dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+                for fn in filenames:
+                    fp = os.path.join(dirpath, fn)
+                    files.append((fp, os.path.join(rel, os.path.relpath(fp, p))))
+        elif os.path.isfile(p):
+            files.append((p, os.path.basename(p)))
+    return files
+
+
+def _start_zip(task):
+    p = task["params"] if isinstance(task["params"], dict) else json.loads(task["params"])
+    user = db.get_user(task["user_id"])
+    files = _collect_zip_files(p.get("paths") or [], user["username"])
+    if not files:
+        db.ex("UPDATE tasks SET status='failed', message='aucun fichier à compresser', "
+              "finished=? WHERE id=?", (int(time.time()), task["id"]))
+        return
+    dst_dir = paths.safe_resolve(paths.user_root(user["username"]), p.get("dir") or "")
+    os.makedirs(dst_dir, exist_ok=True)
+    dst = paths.unique_path(os.path.join(dst_dir, p.get("name") or "archive.zip"))
+    partial = dst + ".part"
+    total = sum(_safe_size(fp) for fp, _rel in files)
+    db.ex("UPDATE tasks SET status='running', pid=-1, started=?, dst=?, progress=0, message='' "
+          "WHERE id=?", (int(time.time()), dst, task["id"]))
+    threading.Thread(target=_wait_zip,
+                     args=(task["id"], files, partial, dst, total), daemon=True).start()
+
+
+def _wait_zip(task_id, files, partial, dst, total):
+    done = 0
+    last_write = 0.0
+    try:
+        with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED) as zf:
+            for fp, arcname in files:
+                st = db.q1("SELECT status FROM tasks WHERE id=?", (task_id,))
+                if not st or st["status"] not in ("running", "paused"):
+                    try:
+                        os.remove(partial)
+                    except OSError:
+                        pass
+                    return
+                zf.write(fp, arcname)
+                done += _safe_size(fp)
+                now = time.time()
+                if total and now - last_write > 2:
+                    last_write = now
+                    db.ex("UPDATE tasks SET progress=? WHERE id=?",
+                          (round(min(99.0, done / total * 100.0), 1), task_id))
+        os.replace(partial, dst)
+    except Exception as exc:
+        _rm(partial)
+        st = db.q1("SELECT status, user_id FROM tasks WHERE id=?", (task_id,))
+        if st and st["status"] in ("running", "paused"):
+            db.ex("UPDATE tasks SET status='failed', message=?, finished=? WHERE id=?",
+                  (str(exc)[:200], int(time.time()), task_id))
+            db.notify(st["user_id"], "Création du zip échouée : %s" % str(exc)[:150],
+                      kind="error")
+        return
+    size = _safe_size(dst)
+    task = db.q1("SELECT * FROM tasks WHERE id=?", (task_id,))
+    if not task or task["status"] not in ("running", "paused"):
+        return
+    _add_used_raw(task["user_id"], size)
+    msg = "Archive créée : %s" % os.path.basename(dst)
+    db.ex("UPDATE tasks SET status='done', progress=100, message=?, finished=? WHERE id=?",
+          (msg, int(time.time()), task_id))
+    db.notify(task["user_id"], msg, kind="success")
+
+
+# --- maintenance : purge automatique de la corbeille -----------------------
+
+def purge_old_trash():
+    days = app_settings.get_int("trash_days", 30)
+    if days <= 0:
+        return
+    cutoff = int(time.time()) - days * 86400
+    rows = db.q("SELECT t.*, u.username FROM trash_items t JOIN users u ON u.id=t.user_id")
+    for r in rows:
+        p = os.path.join(paths.trash_root(r["username"]), r["trash_name"])
+        if not os.path.exists(p):
+            db.ex("DELETE FROM trash_items WHERE trash_name=? AND user_id=?",
+                  (r["trash_name"], r["user_id"]))
+            continue
+        ts = r["trashed_at"] or 0
+        if not ts:
+            try:
+                ts = int(os.path.getmtime(p))
+            except OSError:
+                continue
+        if ts >= cutoff:
+            continue
+        size = _tree_size(p)
+        if os.path.isdir(p):
+            shutil.rmtree(p, ignore_errors=True)
+        else:
+            _rm(p)
+        if size:
+            db.ex("UPDATE users SET used_bytes = MAX(0, used_bytes - ?) WHERE id=?",
+                  (size, r["user_id"]))
+        db.ex("DELETE FROM trash_items WHERE trash_name=? AND user_id=?",
+              (r["trash_name"], r["user_id"]))
+        db.notify(r["user_id"], "Corbeille : « %s » supprimé automatiquement "
+                  "(plus de %d jours)." % (r["trash_name"], days), kind="info")
 
 
 def _start_document(task):

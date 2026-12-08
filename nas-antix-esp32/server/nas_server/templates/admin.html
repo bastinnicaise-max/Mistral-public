@@ -37,6 +37,16 @@
           <input name="esp32_url" placeholder="http://…"></label>
         <label>Jeton partagé ESP32
           <input name="esp32_token" placeholder="jeton"></label>
+        <label>Marge disque à ne pas franchir (Mo)
+          <input name="disk_margin_mb" type="number" min="0"></label>
+        <label>Purge automatique de la corbeille (jours, 0 = jamais)
+          <input name="trash_days" type="number" min="0"></label>
+        <label>Météo — latitude (ex: 50.85)
+          <input name="weather_lat"></label>
+        <label>Météo — longitude (ex: 4.35)
+          <input name="weather_lon"></label>
+        <label>Météo — nom de la ville affiché (optionnel)
+          <input name="weather_city" placeholder="Bruxelles"></label>
         <button>Enregistrer</button>
       </form>
       <div id="diskInfo" class="muted"></div>

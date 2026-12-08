@@ -1,10 +1,64 @@
+import json
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 from flask import Blueprint, make_response, redirect, render_template, request
 
 from . import auth, config, db, paths
+from . import settings as app_settings
 
 bp = Blueprint("main", __name__)
+
+WEATHER_CODES = {
+    0: "Ciel dégagé ☀️", 1: "Plutôt clair 🌤️", 2: "Partiellement nuageux ⛅",
+    3: "Couvert ☁️", 45: "Brouillard 🌫️", 48: "Brouillard givrant 🌫️",
+    51: "Bruine légère 🌦️", 53: "Bruine 🌦️", 55: "Bruine forte 🌧️",
+    61: "Pluie légère 🌦️", 63: "Pluie 🌧️", 65: "Pluie forte 🌧️",
+    71: "Neige légère 🌨️", 73: "Neige 🌨️", 75: "Neige forte ❄️",
+    80: "Averses 🌦️", 81: "Averses 🌧️", 82: "Fortes averses ⛈️",
+    95: "Orage ⛈️", 96: "Orage avec grêle ⛈️", 99: "Orage violent ⛈️",
+}
+
+
+def _fetch_weather():
+    """Météo Open-Meteo (sans clé), mise en cache 30 min côté serveur pour
+    éviter tout appel API superflu."""
+    now = time.time()
+    raw = app_settings.get("weather_cache")
+    if raw:
+        try:
+            cached = json.loads(raw)
+            if now - cached.get("ts", 0) < 1800:
+                return cached.get("data")
+        except ValueError:
+            pass
+    err_ts = app_settings.get_float("weather_err_ts", 0)
+    if now - err_ts < 600:
+        return None
+    lat = app_settings.get("weather_lat") or "50.85"
+    lon = app_settings.get("weather_lon") or "4.35"
+    qs = urllib.parse.urlencode({
+        "latitude": lat, "longitude": lon, "current_weather": "true",
+        "timezone": "auto", "windspeed_unit": "kmh",
+    })
+    try:
+        with urllib.request.urlopen("https://api.open-meteo.com/v1/forecast?" + qs,
+                                    timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        cw = data.get("current_weather") or {}
+        info = {
+            "temp": round(cw.get("temperature", 0)),
+            "wind": round(cw.get("windspeed", 0)),
+            "text": WEATHER_CODES.get(int(cw.get("weathercode", 0)), ""),
+            "city": app_settings.get("weather_city") or "",
+        }
+        app_settings.set("weather_cache", json.dumps({"ts": now, "data": info}))
+        return info
+    except (urllib.error.URLError, OSError, ValueError):
+        app_settings.set("weather_err_ts", now)
+        return None
 
 
 @bp.route("/login", methods=["GET", "POST"])
@@ -23,7 +77,7 @@ def login():
             return resp
         error = "Pseudo ou mot de passe incorrect."
         db.log_activity(None, "login_failed", username)
-    return render_template("login.html", error=error)
+    return render_template("login.html", error=error, weather=_fetch_weather())
 
 
 @bp.route("/logout")

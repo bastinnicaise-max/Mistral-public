@@ -97,6 +97,10 @@ def delete_user(user_id):
     db.ex("DELETE FROM notifications WHERE user_id=?", (user_id,))
     db.ex("DELETE FROM tasks WHERE user_id=?", (user_id,))
     db.ex("DELETE FROM trash_items WHERE user_id=?", (user_id,))
+    db.ex("DELETE FROM dl_links WHERE user_id=?", (user_id,))
+    db.ex("DELETE FROM favorites WHERE user_id=?", (user_id,))
+    db.ex("DELETE FROM markers WHERE user_id=?", (user_id,))
+    db.ex("DELETE FROM file_stats WHERE user_id=?", (user_id,))
     db.ex("DELETE FROM users WHERE id=?", (user_id,))
     db.log_activity(admin["id"], "user_delete", user["username"])
     return jsonify({"ok": True, "note": "les fichiers de l'utilisateur restent sur le disque"})
@@ -128,7 +132,8 @@ def get_settings():
 def set_settings():
     admin = _need_admin()
     data = request.json or {}
-    allowed = {"inactivity_minutes", "window_start", "window_end", "esp32_url", "esp32_token"}
+    allowed = {"inactivity_minutes", "window_start", "window_end", "esp32_url", "esp32_token",
+               "disk_margin_mb", "trash_days", "weather_lat", "weather_lon", "weather_city"}
     for k, v in data.items():
         if k in allowed:
             app_settings.set(k, v)

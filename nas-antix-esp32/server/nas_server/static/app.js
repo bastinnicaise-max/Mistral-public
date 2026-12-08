@@ -103,6 +103,7 @@ async function loadTree() {
     const tr = document.createElement("tr");
     const icon = ICONS[e.kind] || "📄";
     const p = CWD ? CWD + "/" + e.name : e.name;
+    const dot = e.marker ? `<span class="markdot ${e.marker}" title="marqueur"></span>` : "";
     let actions = "";
     if (e.is_dir) {
       actions = `<button onclick="openDir('${esc(e.name)}')">Ouvrir</button>`;
@@ -113,13 +114,21 @@ async function loadTree() {
       if (["video", "audio", "photo", "doc"].includes(e.kind))
         actions += `<button onclick="openTaskModal('${esc(e.name)}','${e.kind}')">⚙️ Transformer</button>`;
     }
+    actions += `<button onclick="toggleFav('${esc(e.name)}', ${e.fav ? "true" : "false"})" title="Favori">${e.fav ? "⭐" : "☆"}</button>`;
+    actions += `<select class="marksel" onchange="setMarker('${esc(e.name)}', this.value)" title="Marqueur">
+      <option value="" ${!e.marker ? "selected" : ""}>○</option>
+      <option value="red" ${e.marker === "red" ? "selected" : ""}>🔴</option>
+      <option value="orange" ${e.marker === "orange" ? "selected" : ""}>🟠</option>
+      <option value="green" ${e.marker === "green" ? "selected" : ""}>🟢</option>
+      <option value="blue" ${e.marker === "blue" ? "selected" : ""}>🔵</option>
+    </select>`;
     actions += `<button onclick="askRename('${esc(e.name)}')">✏️</button>`;
     actions += `<button onclick="askShare('${esc(e.name)}')">🔗</button>`;
     actions += `<button onclick="askDelete('${esc(e.name)}')">🗑️</button>`;
     tr.innerHTML = `
       <td><input type="checkbox" class="selbox" data-p="${p}"></td>
       <td class="icon">${icon}</td>
-      <td>${e.name}</td>
+      <td>${dot} ${e.name}</td>
       <td>${e.is_dir ? "—" : fmtSize(e.size)}</td>
       <td>${fmtDate(e.mtime)}</td>
       <td class="rowactions">${actions}</td>`;
@@ -133,19 +142,16 @@ async function loadTree() {
   renderQuota();
 }
 
+async function zipTask(paths, name, dir) {
+  const d = await api("/api/zip_task", { method: "POST",
+    json: { paths, name: name || "archive.zip", dir: dir || "" } });
+  toast("Création du zip ajoutée à la file (tâche #" + d.task_id + ")", "success");
+  showView("tasks");
+}
+
 async function zipSelection() {
   if (!SEL.size) return;
-  toast("Préparation du zip…");
-  const r = await fetch("/api/zip_multi", { method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ paths: Array.from(SEL) }) });
-  if (!r.ok) { toast("Erreur zip", "error"); return; }
-  const blob = await r.blob();
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = "selection.zip";
-  a.click();
-  URL.revokeObjectURL(a.href);
+  await zipTask(Array.from(SEL), "selection.zip", "");
 }
 
 async function deleteSelection() {
@@ -166,6 +172,148 @@ function updateSelectionBar() {
   document.getElementById("selCount").textContent = n;
   document.getElementById("btnZipSel").classList.toggle("hidden", n === 0);
   document.getElementById("btnDelSel").classList.toggle("hidden", n === 0);
+}
+
+/* ---------- favoris / marqueurs ---------- */
+async function toggleFav(name, isFav) {
+  await api("/api/favorites", { method: "POST", json: { path: CWD ? CWD + "/" + name : name } });
+  toast(isFav ? "Retiré des favoris" : "Ajouté aux favoris", "success", 2500);
+  loadTree();
+}
+async function setMarker(name, color) {
+  await api("/api/marker", { method: "POST", json: { path: CWD ? CWD + "/" + name : name, color: color || null } });
+  loadTree();
+}
+
+/* ---------- suggestions ---------- */
+async function loadSuggestions(refresh) {
+  const box = $("#suggList");
+  box.innerHTML = `<span class="muted">Analyse en cours…</span>`;
+  const d = await api("/api/suggestions" + (refresh ? "?refresh=1" : ""));
+  if (!d.suggestions.length) {
+    box.innerHTML = `<span class="muted">Rien à signaler 👍</span>`;
+    return;
+  }
+  box.innerHTML = "";
+  for (const s of d.suggestions) {
+    const card = document.createElement("div");
+    card.className = "suggcard";
+    let filesHtml = "";
+    for (const f of (s.files || [])) {
+      filesHtml += `<div class="suggfile"><span title="${f.path}">${f.name}</span>
+        <span>${fmtSize(f.size)}</span>
+        <button onclick="deleteByPath('${esc(f.path)}')">🗑️</button>
+        ${s.kind === "compress" ? `<button onclick="quickCompress('${esc(f.path)}')">⚙️ Compresser</button>` : ""}</div>`;
+    }
+    let groupsHtml = "";
+    for (const g of (s.groups || [])) {
+      groupsHtml += `<div class="sugggroup">` + g.map((f, i) =>
+        `<div class="suggfile"><span title="${f.path}">${f.name}</span><span>${fmtSize(f.size)}</span>
+         <button ${i === 0 ? "disabled title=\"à garder\"" : `onclick="deleteByPath('${esc(f.path)}')"`}>${i === 0 ? "👍 garder" : "🗑️"}</button></div>`).join("") + `</div>`;
+    }
+    card.innerHTML = `<div class="sugghead"><b>${s.icon || "💡"} ${s.title}</b>
+      ${s.gain ? `<span class="muted">gain possible : ${fmtSize(s.gain)}</span>` : ""}</div>
+      <div class="muted">${s.detail || ""}</div>${filesHtml}${groupsHtml}
+      ${s.kind === "trash" ? `<button onclick="emptyTrashFromSugg()">🗑️ Vider la corbeille</button>` : ""}`;
+    box.appendChild(card);
+  }
+}
+async function deleteByPath(p) {
+  if (!confirm("Mettre « " + p.split("/").pop() + " » à la corbeille ?")) return;
+  await api("/api/delete", { method: "POST", json: { path: p } });
+  toast("Mis à la corbeille", "success");
+  loadSuggestions(true);
+}
+async function quickCompress(p) {
+  await api("/api/task", { method: "POST", json: { path: p, kind: "compress", format: "mp4",
+    crf: "26", replace_original: true, keep_if_smaller: true } });
+  toast("Compression ajoutée à la file (remplacement seulement si plus petit)", "success");
+}
+async function emptyTrashFromSugg() {
+  if (!confirm("Vider définitivement la corbeille ?")) return;
+  const d = await api("/api/empty_trash", { method: "POST" });
+  ME.remaining_bytes = d.remaining_bytes; renderQuota();
+  toast("Corbeille vidée", "success");
+  loadSuggestions(true);
+}
+
+/* ---------- boîte de liens yt-dlp ---------- */
+async function loadLinks() {
+  const d = await api("/api/dl_links");
+  $("#dlInfo").textContent = d.ytdlp ? "" : "⚠️ yt-dlp absent sur le serveur.";
+  const rows = $("#dlRows");
+  rows.innerHTML = "";
+  for (const l of d.links) {
+    const tr = document.createElement("tr");
+    const label = l.title || l.url;
+    const running = ["pending", "active"].includes(l.status);
+    const pct = l.status === "active" && l.progress ?
+      `<div class="progressline"><div style="width:${l.progress}%"></div></div> ${l.progress.toFixed(0)}%` : "";
+    let actions = "";
+    if (["error", "cancelled"].includes(l.status))
+      actions += `<button onclick="retryLink(${l.id})">↻ Relancer</button>`;
+    actions += `<button onclick="removeLink(${l.id}, ${running})">✖ Retirer</button>`;
+    tr.innerHTML = `<td class="dlurl ${l.status === "done" ? "done" : ""}" title="${l.url}">${label}</td>
+      <td><span class="st st-${l.status === "active" ? "running" : l.status}">${dlLabel(l.status)}</span> ${pct}</td>
+      <td>${l.size ? fmtSize(l.size) : "—"}</td>
+      <td class="muted">${l.error || (l.status === "pending" ? (l.task_message || "en file") : "")}</td>
+      <td class="rowactions">${actions}</td>`;
+    rows.appendChild(tr);
+  }
+}
+function dlLabel(s) {
+  return { pending: "⏳ en file", active: "▶️ en cours", done: "✅ téléchargé",
+    error: "❌ échec", cancelled: "✖️ annulé" }[s] || s;
+}
+async function addLinks() {
+  const urls = $("#dlUrls").value.split("\n").map(s => s.trim()).filter(Boolean);
+  if (!urls.length) { toast("Collez au moins un lien.", "error"); return; }
+  const json = { urls, dir: $("#dlDir").value.trim() || "Téléchargements",
+    quality: $("#dlQuality").value, compress: $("#dlCompress").checked };
+  if (json.compress) {
+    json.compress_format = $("#dlCfmt").value;
+    json.compress_scale = +$("#dlCscale").value || null;
+    json.compress_crf = +$("#dlCcrf").value || 26;
+  }
+  await api("/api/dl_links", { method: "POST", json });
+  $("#dlUrls").value = "";
+  toast("Liens ajoutés à la file", "success");
+  loadLinks();
+}
+async function retryLink(id) {
+  await api("/api/dl_links/" + id + "/retry", { method: "POST" });
+  toast("Relancé — la reprise se fera là où le téléchargement s'était arrêté.", "success");
+  loadLinks();
+}
+async function removeLink(id, running) {
+  if (running && !confirm("Ce téléchargement est en file/en cours : l'annuler et retirer le lien ?")) return;
+  await api("/api/dl_links/" + id, { method: "DELETE" });
+  loadLinks();
+}
+
+/* ---------- favoris (vue) ---------- */
+async function loadFavorites() {
+  const d = await api("/api/favorites");
+  const rows = $("#favRows");
+  rows.innerHTML = "";
+  $("#favEmpty").classList.toggle("hidden", d.favorites.length > 0);
+  for (const f of d.favorites) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td class="icon">${ICONS[f.kind] || "📄"}</td>
+      <td title="${f.path}">${f.name}</td>
+      <td>${f.is_dir ? "—" : fmtSize(f.size)}</td><td>${fmtDate(f.mtime)}</td>
+      <td class="rowactions">
+        ${!f.is_dir && ["photo", "video", "audio", "pdf", "text"].includes(f.kind) ?
+          `<button onclick="viewFile('${esc(f.name)}','${f.kind}','${esc(f.path)}')">Voir</button>` : ""}
+        ${!f.is_dir ? `<button onclick="location.href='/api/download?path=${encodeURIComponent(f.path)}'">⬇️</button>` : ""}
+        <button onclick="unfav('${esc(f.path)}')">☆ Retirer</button>
+      </td>`;
+    rows.appendChild(tr);
+  }
+}
+async function unfav(p) {
+  await api("/api/favorites", { method: "POST", json: { path: p } });
+  loadFavorites();
 }
 function openDir(name) { CWD = CWD ? CWD + "/" + name : name; loadTree(); }
 function downloadFile(name) {
@@ -302,10 +450,18 @@ async function loadTasks() {
     const pct = t.status === "running" ? `<div class="progressline"><div style="width:${t.progress}%"></div></div> ${t.progress.toFixed(0)}%`
       : (t.status === "done" ? "100%" : "—");
     const pos = t.position ? (t.position === 1 ? "▶️ en cours" : `${t.position}ᵉ`) : "—";
-    const eta = (t.status === "running" || t.status === "pending") ? fmtEta(t.eta_seconds) : "—";
-    tr.innerHTML = `<td>${t.id}</td><td title="${t.src}">${t.src.split("/").pop()}</td>
+    const blocked = t.blocked && t.status === "pending";
+    const eta = blocked ? "—" : (t.status === "running" || t.status === "pending") ? fmtEta(t.eta_seconds) : "—";
+    const wall = blocked ? "—" :
+      (t.status === "pending" && t.eta_wall_ts) ? "≈ " + new Date(t.eta_wall_ts * 1000).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) :
+      (t.status === "running" && t.eta_wall_ts) ? "≈ " + new Date(t.eta_wall_ts * 1000).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) : "—";
+    const kindLabel = { download: "⬇️ téléchargement", zip: "🗜️ zip", document: "📄 document",
+      convert: "🔄 conversion", compress: "🗜️ compression", cut: "✂️ découpe" }[t.kind] || t.kind;
+    const name = t.kind === "download" ? (t.params?.url || t.src) : t.src.split("/").pop();
+    tr.innerHTML = `<td>${t.id}</td><td title="${t.src}">${name}</td>
+      <td>${kindLabel}</td>
       <td><span class="st st-${t.status}">${stLabel(t.status)}</span></td>
-      <td>${pos}</td><td>${eta}</td><td>${pct}</td>
+      <td>${pos}</td><td>${eta}</td><td>${wall}</td><td>${pct}</td>
       <td class="muted">${t.message || ""}</td>
       <td>${active ? `<button onclick="cancelTask(${t.id})">✕</button>` : ""}</td>`;
     rows.appendChild(tr);
@@ -422,17 +578,38 @@ async function openTaskModal(name, kind) {
 async function loadTrash() {
   const data = await api("/api/trash");
   $("#trashInfo").textContent = "Espace récupérable : " +
-    fmtSize(data.entries.reduce((a, e) => a + e.size, 0));
+    fmtSize(data.entries.reduce((a, e) => a + e.size, 0)) +
+    ` (purge automatique après ${data.trash_days} jours)`;
   const rows = $("#trashRows");
   rows.innerHTML = "";
   for (const e of data.entries) {
     const tr = document.createElement("tr");
+    let actions = `<button onclick="restoreItem('${esc(e.name)}')">♻️ Restaurer</button>`;
+    if (!e.is_dir) {
+      if (["photo", "video", "audio", "pdf", "text"].includes(e.kind))
+        actions += `<button onclick="viewTrash('${esc(e.name)}','${e.kind}')">Voir</button>`;
+      actions += `<button onclick="downloadTrash('${esc(e.name)}')">⬇️</button>`;
+    }
+    actions += `<button class="danger" onclick="killItem('${esc(e.name)}')">❌ Définitivement</button>`;
     tr.innerHTML = `<td>${e.original}</td><td>${e.is_dir ? "dossier" : fmtSize(e.size)}</td>
       <td>${fmtDate(e.deleted_at)}</td>
-      <td><button onclick="restoreItem('${esc(e.name)}')">♻️ Restaurer</button>
-      <button class="danger" onclick="killItem('${esc(e.name)}')">❌ Définitivement</button></td>`;
+      <td>${e.days_left <= 0 ? "imminente" : "dans " + e.days_left + " j"}</td>
+      <td class="rowactions">${actions}</td>`;
     rows.appendChild(tr);
   }
+}
+function viewTrash(name, kind) {
+  const url = "/api/trash/raw?name=" + encodeURIComponent(name);
+  const c = $("#viewerContent");
+  $("#viewerName").textContent = "[corbeille] " + name;
+  if (kind === "photo") c.innerHTML = `<img src="${url}">`;
+  else if (kind === "video") c.innerHTML = `<video controls src="${url}"></video>`;
+  else if (kind === "audio") c.innerHTML = `<audio controls src="${url}"></audio>`;
+  else c.innerHTML = `<iframe src="${url}" style="width:94vw;height:82vh;border:0"></iframe>`;
+  openModal("viewer");
+}
+function downloadTrash(name) {
+  location.href = "/api/trash/download?name=" + encodeURIComponent(name);
 }
 async function restoreItem(name) {
   await api("/api/restore", { method: "POST", json: { name } });
@@ -464,6 +641,8 @@ function showView(v) {
   $$(".tab[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === v));
   if (v === "files") loadTree();
   if (v === "tasks") { loadTasks(); }
+  if (v === "links") loadLinks();
+  if (v === "favorites") loadFavorites();
   if (v === "trash") loadTrash();
 }
 
@@ -495,7 +674,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     await api("/api/mkdir", { method: "POST", json: { path: CWD ? CWD + "/" + v : v } });
     loadTree();
   });
-  $("#btnZip").onclick = () => { location.href = "/api/zip?path=" + encodeURIComponent(CWD); };
+  $("#btnZip").onclick = () => zipTask([CWD || ""], (CWD.split("/").pop() || "archive") + ".zip", "");
   $("#btnZipSel").onclick = zipSelection;
   $("#btnDelSel").onclick = deleteSelection;
   $("#btnEmptyTrash").onclick = async () => {
@@ -521,5 +700,10 @@ document.addEventListener("DOMContentLoaded", async () => {
       rows.appendChild(tr);
     }
   });
-  setInterval(() => { if (CURRENT_VIEW === "tasks") loadTasks(); }, 4000);
+  $("#btnDlAdd").onclick = addLinks;
+  loadSuggestions(false).catch(() => {});
+  setInterval(() => {
+    if (CURRENT_VIEW === "tasks") loadTasks();
+    if (CURRENT_VIEW === "links") loadLinks();
+  }, 4000);
 });

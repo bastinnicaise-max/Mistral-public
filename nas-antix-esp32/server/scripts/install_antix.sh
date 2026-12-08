@@ -77,6 +77,21 @@ apt-get update -qq
 apt-get install -y -qq python3 python3-flask ffmpeg sudo curl >/dev/null
 echo "  python3, flask, ffmpeg, sudo, curl : OK"
 
+if command -v yt-dlp >/dev/null 2>&1; then
+  echo "  yt-dlp : $(yt-dlp --version 2>/dev/null || echo présent)"
+else
+  if apt-get install -y -qq yt-dlp >/dev/null 2>&1 && command -v yt-dlp >/dev/null 2>&1; then
+    echo "  yt-dlp : OK (paquet Debian)"
+  elif apt-get install -y -qq python3-pip >/dev/null 2>&1 \
+      && python3 -m pip install --break-system-packages -q yt-dlp 2>/dev/null \
+      && command -v yt-dlp >/dev/null 2>&1; then
+    echo "  yt-dlp : OK (pip)"
+  else
+    warn "yt-dlp non installé : les téléchargements de liens seront désactivés."
+    warn "installez-le plus tard : sudo apt install yt-dlp  (ou pip3 install yt-dlp)"
+  fi
+fi
+
 if [ "$WITH_LIBREOFFICE" = "ask" ]; then
   printf "  Installer LibreOffice pour la conversion de documents (.doc/.odt/.xls -> PDF) ? [o/N] "
   read -r REP

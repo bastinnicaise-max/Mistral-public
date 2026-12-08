@@ -9,9 +9,8 @@ import zipfile
 
 from flask import Blueprint, abort, after_this_request, jsonify, request, send_file
 
-from . import auth, db, paths
+from . import auth, db, paths, suggestions, taskrunner
 from . import settings as app_settings
-from . import taskrunner
 
 bp = Blueprint("files", __name__)
 
@@ -48,19 +47,20 @@ def _add_used(user_id, delta):
 
 def _tree_size(path):
     """Taille totale d'un fichier ou d'un dossier (pour le quota)."""
-    if os.path.isfile(path):
-        try:
-            return os.path.getsize(path)
-        except OSError:
-            return 0
-    total = 0
-    for dirpath, _dirnames, filenames in os.walk(path):
-        for fn in filenames:
-            try:
-                total += os.path.getsize(os.path.join(dirpath, fn))
-            except OSError:
-                pass
-    return total
+    return taskrunner._tree_size(path)
+
+
+def _touch_file(user, rel):
+    """Mémorise l'ouverture d'un fichier (pour les suggestions « inutilisé depuis… »)."""
+    p = paths.safe_resolve(paths.user_root(user["username"]), rel)
+    try:
+        st = os.stat(p)
+    except OSError:
+        return
+    db.ex("INSERT INTO file_stats(user_id,path,size,mtime,last_open) VALUES(?,?,?,?,?) "
+          "ON CONFLICT(user_id,path) DO UPDATE SET size=excluded.size, "
+          "mtime=excluded.mtime, last_open=excluded.last_open",
+          (user["id"], rel, st.st_size, int(st.st_mtime), int(time.time())))
 
 
 # --- browsing -------------------------------------------------------------
@@ -88,7 +88,15 @@ def tree():
                 "kind": taskrunner.file_kind(e.name) if e.is_file() else "dir",
             })
     entries.sort(key=lambda x: (not x["is_dir"], x["name"].lower()))
-    return jsonify({"path": rel, "entries": entries, "remaining_bytes": _remaining(user)})
+    favs = {r["path"] for r in db.q("SELECT path FROM favorites WHERE user_id=?", (user["id"],))}
+    marks = {r["path"]: r["color"] for r in db.q("SELECT path, color FROM markers WHERE user_id=?", (user["id"],))}
+    prefix = rel + "/" if rel else ""
+    for e in entries:
+        full = prefix + e["name"]
+        e["fav"] = full in favs
+        e["marker"] = marks.get(full)
+    return jsonify({"path": rel, "entries": entries, "remaining_bytes": _remaining(user),
+                    "favorites": sorted(favs)})
 
 
 @bp.route("/api/capabilities")
@@ -189,18 +197,22 @@ def upload_finalize():
 @bp.route("/api/download")
 def download():
     user = _need_user()
-    p = _user_path(user, request.args.get("path", ""))
+    rel = request.args.get("path", "")
+    p = _user_path(user, rel)
     if not os.path.isfile(p):
         abort(404)
+    _touch_file(user, rel)
     return send_file(p, as_attachment=True, download_name=os.path.basename(p))
 
 
 @bp.route("/api/raw")
 def raw():
     user = _need_user()
-    p = _user_path(user, request.args.get("path", ""))
+    rel = request.args.get("path", "")
+    p = _user_path(user, rel)
     if not os.path.isfile(p):
         abort(404)
+    _touch_file(user, rel)
     return send_file(p, conditional=True)
 
 
@@ -297,6 +309,199 @@ def zip_multi():
     return send_file(out, as_attachment=True, download_name="selection.zip")
 
 
+@bp.route("/api/zip_task", methods=["POST"])
+def zip_task():
+    """Création d'un zip en tant que tâche de la file (compte dans le quota)."""
+    user = _need_user()
+    data = request.json or {}
+    rels = (data.get("paths") or [])[:200]
+    if not rels:
+        abort(400)
+    total = 0
+    for rel in rels:
+        p = _user_path(user, rel)
+        if os.path.exists(p):
+            total += _tree_size(p)
+    dest_dir = (data.get("dir") or "").strip("/")
+    name = os.path.basename(data.get("name") or "archive.zip")
+    if not name.endswith(".zip"):
+        name += ".zip"
+    params = {"paths": rels, "dir": dest_dir or "", "name": name, "_total_bytes": total}
+    task_id = taskrunner.create_task(user, "zip", params, rels[0])
+    return jsonify({"ok": True, "task_id": task_id})
+
+
+# --- boîte de liens yt-dlp --------------------------------------------------
+
+@bp.route("/api/dl_links", methods=["GET"])
+def dl_links_list():
+    user = _need_user()
+    rows = db.q("SELECT * FROM dl_links WHERE user_id=? ORDER BY id DESC LIMIT 200",
+                (user["id"],))
+    tasks = {t["id"]: t for t in db.q(
+        "SELECT id, status, progress, message FROM tasks WHERE user_id=? "
+        "AND kind='download' ORDER BY id DESC LIMIT 500", (user["id"],))}
+    for r in rows:
+        t = tasks.get(r["task_id"])
+        r["task_status"] = t["status"] if t else None
+        r["progress"] = t["progress"] if t else 0
+        r["task_message"] = t["message"] if t else ""
+    return jsonify({"links": rows, "ytdlp": bool(taskrunner.YTDLP)})
+
+
+@bp.route("/api/dl_links", methods=["POST"])
+def dl_links_add():
+    user = _need_user()
+    data = request.json or {}
+    urls = [u.strip() for u in (data.get("urls") or []) if u.strip()][:50]
+    if not urls:
+        abort(400)
+    if not taskrunner.YTDLP:
+        return jsonify({"error": "yt-dlp absent sur le serveur (installez-le ou "
+                                 "relancez l'installateur)"}), 400
+    dest_dir = (data.get("dir") or "Téléchargements").strip("/")
+    dest_abs = _user_path(user, dest_dir)
+    os.makedirs(dest_abs, exist_ok=True)
+    quality = data.get("quality") or "best"
+    if quality not in taskrunner.DL_SELECTORS:
+        abort(400)
+    compress = None
+    if data.get("compress"):
+        if not taskrunner.FFMPEG:
+            return jsonify({"error": "ffmpeg absent : compression après téléchargement impossible"}), 400
+        fmt = (data.get("compress_format") or "mp4").lower()
+        if not taskrunner.format_ok("video", fmt):
+            return jsonify({"error": "format %s non pris en charge par ce ffmpeg" % fmt}), 400
+        compress = {"format": fmt,
+                    "crf": data.get("compress_crf") or 26,
+                    "scale_width": data.get("compress_scale") or None,
+                    "preset": data.get("compress_preset") or None}
+    now = int(time.time())
+    created = []
+    for url in urls:
+        if not url.startswith(("http://", "https://")):
+            continue
+        link_id = db.ex(
+            "INSERT INTO dl_links(user_id,url,status,dir,created,updated) "
+            "VALUES(?,?,?,?,?,?)",
+            (user["id"], url, "pending", dest_dir, now, now)).lastrowid
+        params = {"url": url, "link_id": link_id, "quality": quality,
+                  "dest_dir": dest_dir, "dest_dir_abs": dest_abs,
+                  "compress": compress, "audio_format": data.get("audio_format") or "mp3"}
+        task_id = taskrunner.create_task(user, "download", params, dest_dir)
+        db.ex("UPDATE dl_links SET task_id=? WHERE id=?", (task_id, link_id))
+        created.append({"link_id": link_id, "task_id": task_id, "url": url})
+    if not created:
+        return jsonify({"error": "aucune URL valide (http/https)"}), 400
+    return jsonify({"ok": True, "created": created})
+
+
+@bp.route("/api/dl_links/<int:link_id>/retry", methods=["POST"])
+def dl_links_retry(link_id):
+    user = _need_user()
+    link = db.q1("SELECT * FROM dl_links WHERE id=? AND user_id=?", (link_id, user["id"]))
+    if not link:
+        abort(404)
+    if link["status"] in ("pending", "active"):
+        return jsonify({"error": "téléchargement déjà en file ou en cours"}), 400
+    dest_abs = _user_path(user, link["dir"] or "Téléchargements")
+    os.makedirs(dest_abs, exist_ok=True)
+    now = int(time.time())
+    db.ex("UPDATE dl_links SET status='pending', error='', updated=? WHERE id=?",
+          (now, link_id))
+    params = {"url": link["url"], "link_id": link_id, "quality": "best",
+              "dest_dir": link["dir"] or "Téléchargements", "dest_dir_abs": dest_abs,
+              "compress": None, "audio_format": "mp3"}
+    task_id = taskrunner.create_task(user, "download", params, link["dir"] or "Téléchargements")
+    db.ex("UPDATE dl_links SET task_id=? WHERE id=?", (task_id, link_id))
+    return jsonify({"ok": True, "task_id": task_id})
+
+
+@bp.route("/api/dl_links/<int:link_id>", methods=["DELETE"])
+def dl_links_delete(link_id):
+    user = _need_user()
+    link = db.q1("SELECT * FROM dl_links WHERE id=? AND user_id=?", (link_id, user["id"]))
+    if not link:
+        abort(404)
+    t = db.q1("SELECT * FROM tasks WHERE id=? AND user_id=?", (link["task_id"], user["id"])) \
+        if link["task_id"] else None
+    if t and t["status"] in ("pending", "running", "paused"):
+        if t["status"] == "pending":
+            db.ex("UPDATE tasks SET status='cancelled', finished=? WHERE id=?",
+                  (int(time.time()), t["id"]))
+        elif t["pid"] and t["pid"] > 1:
+            try:
+                os.killpg(t["pid"], signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+            db.ex("UPDATE tasks SET status='cancelled', pid=0, finished=? WHERE id=?",
+                  (int(time.time()), t["id"]))
+    db.ex("DELETE FROM dl_links WHERE id=? AND user_id=?", (link_id, user["id"]))
+    return jsonify({"ok": True})
+
+
+# --- favoris et marqueurs ---------------------------------------------------
+
+@bp.route("/api/favorites", methods=["GET"])
+def favorites_list():
+    user = _need_user()
+    rows = db.q("SELECT path FROM favorites WHERE user_id=? ORDER BY path", (user["id"],))
+    out = []
+    for r in rows:
+        p = paths.safe_resolve(paths.user_root(user["username"]), r["path"])
+        if not os.path.exists(p):
+            continue
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        out.append({"path": r["path"], "name": os.path.basename(p),
+                    "is_dir": os.path.isdir(p), "size": st.st_size if os.path.isfile(p) else 0,
+                    "mtime": int(st.st_mtime),
+                    "kind": taskrunner.file_kind(p) if os.path.isfile(p) else "dir"})
+    return jsonify({"favorites": out})
+
+
+@bp.route("/api/favorites", methods=["POST"])
+def favorites_toggle():
+    user = _need_user()
+    rel = (request.json or {}).get("path", "")
+    _user_path(user, rel)
+    if db.q1("SELECT 1 AS x FROM favorites WHERE user_id=? AND path=?", (user["id"], rel)):
+        db.ex("DELETE FROM favorites WHERE user_id=? AND path=?", (user["id"], rel))
+        return jsonify({"ok": True, "fav": False})
+    db.ex("INSERT INTO favorites(user_id,path) VALUES(?,?)", (user["id"], rel))
+    return jsonify({"ok": True, "fav": True})
+
+
+@bp.route("/api/marker", methods=["POST"])
+def marker_set():
+    user = _need_user()
+    data = request.json or {}
+    rel = data.get("path", "")
+    color = data.get("color")
+    _user_path(user, rel)
+    if color not in ("red", "orange", "green", "blue", None, ""):
+        abort(400)
+    if color:
+        db.ex("INSERT INTO markers(user_id,path,color) VALUES(?,?,?) "
+              "ON CONFLICT(user_id,path) DO UPDATE SET color=excluded.color",
+              (user["id"], rel, color))
+    else:
+        db.ex("DELETE FROM markers WHERE user_id=? AND path=?", (user["id"], rel))
+    return jsonify({"ok": True, "marker": color or None})
+
+
+# --- suggestions ------------------------------------------------------------
+
+@bp.route("/api/suggestions")
+def get_suggestions():
+    user = _need_user()
+    refresh = request.args.get("refresh") == "1"
+    return jsonify({"suggestions": suggestions.get(user, refresh=refresh),
+                    "remaining_bytes": _remaining(db.get_user(user["id"]))})
+
+
 @bp.route("/api/rename", methods=["POST"])
 def rename():
     user = _need_user()
@@ -342,8 +547,8 @@ def delete():
     stamp = time.strftime("%Y%m%d-%H%M%S")
     dest = os.path.join(trash, "%s_%s" % (stamp, os.path.basename(p)))
     shutil.move(p, dest)
-    db.ex("INSERT INTO trash_items(trash_name,user_id,orig_path) VALUES(?,?,?)",
-          (os.path.basename(dest), user["id"], rel))
+    db.ex("INSERT INTO trash_items(trash_name,user_id,orig_path,trashed_at) VALUES(?,?,?,?)",
+          (os.path.basename(dest), user["id"], rel, int(time.time())))
     db.log_activity(user["id"], "trash", rel)
     return jsonify({"ok": True})
 
@@ -360,14 +565,45 @@ def trash_list():
                     st = e.stat()
                 except OSError:
                     continue
+                row = db.q1("SELECT * FROM trash_items WHERE trash_name=? AND user_id=?",
+                            (e.name, user["id"]))
+                deleted_at = (row["trashed_at"] if row and row["trashed_at"] else 0) \
+                    or int(st.st_mtime)
+                days = app_settings.get_int("trash_days", 30)
                 entries.append({
                     "name": e.name, "is_dir": e.is_dir(),
                     "size": st.st_size if e.is_file() else 0,
-                    "deleted_at": int(st.st_mtime),
+                    "deleted_at": deleted_at,
+                    "days_left": max(0, days - (int(time.time()) - deleted_at) // 86400),
+                    "kind": taskrunner.file_kind(e.name) if e.is_file() else "dir",
                     "original": e.name.split("_", 1)[1] if "_" in e.name else e.name,
                 })
     entries.sort(key=lambda x: -x["deleted_at"])
-    return jsonify({"entries": entries, "remaining_bytes": _remaining(user)})
+    return jsonify({"entries": entries, "remaining_bytes": _remaining(user),
+                    "trash_days": app_settings.get_int("trash_days", 30)})
+
+
+@bp.route("/api/trash/raw")
+def trash_raw():
+    """Visionner un fichier de la corbeille (comme /api/raw)."""
+    user = _need_user()
+    name = os.path.basename(request.args.get("name", ""))
+    p = paths.safe_resolve(paths.trash_root(user["username"]), name)
+    if not os.path.isfile(p):
+        abort(404)
+    return send_file(p, conditional=True)
+
+
+@bp.route("/api/trash/download")
+def trash_download():
+    """Télécharger un fichier de la corbeille."""
+    user = _need_user()
+    name = os.path.basename(request.args.get("name", ""))
+    p = paths.safe_resolve(paths.trash_root(user["username"]), name)
+    if not os.path.isfile(p):
+        abort(404)
+    return send_file(p, as_attachment=True, download_name=
+                     (name.split("_", 1)[1] if "_" in name else name))
 
 
 @bp.route("/api/restore", methods=["POST"])
@@ -537,13 +773,18 @@ def list_tasks():
         if info and t["status"] in ("running", "pending"):
             t["position"] = info["position"]
             t["eta_seconds"] = info["eta_seconds"]
+            t["eta_wall_ts"] = info.get("eta_wall_ts")
         else:
             t["position"] = None
             t["eta_seconds"] = None
+            t["eta_wall_ts"] = None
+        t["blocked"] = t["message"] in taskrunner.GATE_MSGS
     return jsonify({"tasks": rows, "window": [app_settings.get_float("window_start", 7),
                                               app_settings.get_float("window_end", 18)],
                     "in_window": taskrunner.in_window(),
-                    "speed": app_settings.get("encode_speed", "1.5")})
+                    "speed": app_settings.get("encode_speed", "1.5"),
+                    "disk_free": taskrunner.disk_free_bytes(),
+                    "disk_margin": taskrunner.disk_margin()})
 
 
 @bp.route("/api/tasks/<int:task_id>/cancel", methods=["POST"])
@@ -552,28 +793,55 @@ def cancel_task(task_id):
     t = db.q1("SELECT * FROM tasks WHERE id=? AND user_id=?", (task_id, user["id"]))
     if not t:
         abort(404)
+    now = int(time.time())
     if t["status"] == "pending":
-        db.ex("UPDATE tasks SET status='cancelled', finished=? WHERE id=?", (int(time.time()), task_id))
-    elif t["status"] in ("running", "paused") and t["pid"] and t["pid"] > 1:
-        try:
-            os.killpg(t["pid"], signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
+        db.ex("UPDATE tasks SET status='cancelled', finished=? WHERE id=?", (now, task_id))
+        _sync_link_after_cancel(t, "annulé (en file)")
+    elif t["status"] in ("running", "paused"):
+        if t["kind"] == "zip":
+            # le thread zip s'arrête de lui-même en voyant le statut changer
+            db.ex("UPDATE tasks SET status='cancelled', pid=0, finished=? WHERE id=?",
+                  (now, task_id))
             try:
-                os.kill(t["pid"], signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
+                os.remove((t["dst"] or "") + ".part")
+            except OSError:
                 pass
-        params = json.loads(t["params"]) if isinstance(t["params"], str) else t["params"]
-        for f in (t["dst"], (t["dst"] or "") + ".part2", params.get("_part1")):
-            if f and os.path.exists(f):
+        else:
+            if t["pid"] and t["pid"] > 1:
                 try:
-                    os.remove(f)
-                except OSError:
-                    pass
-        db.ex("UPDATE tasks SET status='cancelled', pid=0, finished=? WHERE id=?",
-              (int(time.time()), task_id))
+                    os.killpg(t["pid"], signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    try:
+                        os.kill(t["pid"], signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+            params = json.loads(t["params"]) if isinstance(t["params"], str) else t["params"]
+            if t["kind"] == "download":
+                # le .part est conservé pour pouvoir reprendre plus tard
+                _sync_link_after_cancel(t, "annulé")
+            else:
+                for f in (t["dst"], (t["dst"] or "") + ".part2", params.get("_part1")):
+                    if f and os.path.exists(f):
+                        try:
+                            os.remove(f)
+                        except OSError:
+                            pass
+            db.ex("UPDATE tasks SET status='cancelled', pid=0, finished=? WHERE id=?",
+                  (now, task_id))
     else:
         return jsonify({"error": "tache deja terminee"}), 400
     return jsonify({"ok": True})
+
+
+def _sync_link_after_cancel(task, message):
+    p = task["params"] if isinstance(task["params"], dict) else json.loads(task["params"])
+    link_id = p.get("link_id") if p else None
+    if not link_id:
+        return
+    link = db.q1("SELECT * FROM dl_links WHERE id=? AND user_id=?", (link_id, task["user_id"]))
+    if link and link["status"] in ("pending", "active"):
+        db.ex("UPDATE dl_links SET status='cancelled', error=?, updated=? WHERE id=?",
+              (message, int(time.time()), link_id))
 
 
 # --- notifications --------------------------------------------------------

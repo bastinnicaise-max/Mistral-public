@@ -109,3 +109,33 @@ progress { width: 160px; }
 .wrap { row-gap: 10px; }
 
 @media (max-width: 800px) { .admin-grid { grid-template-columns: 1fr; } }
+
+/* ---------- V3 : liens, favoris, suggestions, météo ---------- */
+.row { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+.row label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+.linkform { background: var(--card, rgba(255,255,255,.03)); border: 1px solid var(--line);
+  border-radius: 10px; padding: 14px; margin-bottom: 12px; }
+.linkform textarea { width: 100%; }
+.dlurl { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dlurl.done { opacity: .55; text-decoration: line-through; }
+.marksel { background: transparent; border: 0; cursor: pointer; font-size: 12px; }
+.markdot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+.markdot.red { background: #e5484d; } .markdot.orange { background: #f5a524; }
+.markdot.green { background: #30a46c; } .markdot.blue { background: #3b82f6; }
+.st { padding: 2px 8px; border-radius: 999px; font-size: 12px; white-space: nowrap; }
+.st-pending { background: rgba(245,165,36,.15); color: #f5a524; }
+.st-running { background: rgba(59,130,246,.15); color: #3b82f6; }
+.st-paused { background: rgba(148,163,184,.2); color: #94a3b8; }
+.st-done { background: rgba(48,164,108,.15); color: #30a46c; }
+.st-failed { background: rgba(229,72,77,.15); color: #e5484d; }
+.st-cancelled, .st-error { background: rgba(148,163,184,.2); color: #94a3b8; }
+.suggbox { border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin-bottom: 12px; }
+.suggbox summary { cursor: pointer; font-weight: 600; }
+.suggbox summary button { margin-left: 10px; }
+.suggcard { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
+.sugghead { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.suggfile { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 13px; }
+.suggfile span:first-child { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sugggroup { border-left: 3px solid var(--line); padding-left: 10px; margin: 6px 0; }
+.weather { background: rgba(59,130,246,.1); border: 1px solid var(--line); border-radius: 8px;
+  padding: 8px 10px; font-size: 13px; margin-bottom: 10px; }
