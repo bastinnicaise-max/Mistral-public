@@ -46,6 +46,23 @@ def _add_used(user_id, delta):
     db.ex("UPDATE users SET used_bytes = MAX(0, used_bytes + ?) WHERE id=?", (delta, user_id))
 
 
+def _tree_size(path):
+    """Taille totale d'un fichier ou d'un dossier (pour le quota)."""
+    if os.path.isfile(path):
+        try:
+            return os.path.getsize(path)
+        except OSError:
+            return 0
+    total = 0
+    for dirpath, _dirnames, filenames in os.walk(path):
+        for fn in filenames:
+            try:
+                total += os.path.getsize(os.path.join(dirpath, fn))
+            except OSError:
+                pass
+    return total
+
+
 # --- browsing -------------------------------------------------------------
 
 @bp.route("/api/tree")
@@ -380,11 +397,12 @@ def delete_permanent():
     p = paths.safe_resolve(trash, name)
     if not os.path.exists(p):
         abort(404)
+    size = _tree_size(p)
     if os.path.isdir(p):
         shutil.rmtree(p)
     else:
-        size = os.path.getsize(p)
         os.remove(p)
+    if size:
         _add_used(user["id"], -size)
     db.ex("DELETE FROM trash_items WHERE trash_name=? AND user_id=?", (name, user["id"]))
     db.log_activity(user["id"], "delete_permanent", name)
@@ -400,10 +418,10 @@ def empty_trash():
         with os.scandir(trash) as it:
             for e in it:
                 try:
+                    freed += _tree_size(e.path)
                     if e.is_dir():
                         shutil.rmtree(e.path)
                     else:
-                        freed += e.stat().st_size
                         os.remove(e.path)
                 except OSError:
                     pass

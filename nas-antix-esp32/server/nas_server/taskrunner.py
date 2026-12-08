@@ -487,8 +487,8 @@ def _wait_document(task_id, proc, log_f, outdir, dst):
     if not task or task["status"] not in ("running", "paused"):
         return
     if rc != 0:
-        db.ex("UPDATE tasks SET status='failed', message='LibreOffice code %s' WHERE id=?" % rc,
-              (task_id,))
+        db.ex("UPDATE tasks SET status='failed', message='LibreOffice code %s', finished=? WHERE id=?" % rc,
+              (now, task_id))
         db.notify(task["user_id"], "Tâche #%d (document) échouée." % task_id, kind="error")
         return
     produced = os.path.join(outdir, os.path.splitext(os.path.basename(task["src"]))[0] + ".pdf")

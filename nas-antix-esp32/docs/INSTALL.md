@@ -22,40 +22,40 @@
    (automatique au boot : vérifiez `/etc/fstab`, option `defaults` + `nofail`).
 2. Réseau : donnez au PC une **IP fixe** (bail DHCP statique dans la box, ou IP
    statique dans antiX). Exemple utilisé ici : `192.168.1.60`.
-3. Installez le serveur :
+3. Installez le serveur (un seul script) :
 
 ```bash
 cd nas-antix-esp32/server
-sudo bash scripts/install_antix.sh
+sudo bash scripts/install_antix.sh --with-libreoffice
 ```
 
-Le script installe python3-flask + ffmpeg, crée l'utilisateur de service `nas`,
-lui donne le droit d'éteindre le PC (`sudoers`), copie l'application dans
-`/opt/nas-server` et enregistre le démarrage automatique (sysVinit, natif antiX).
+Le script est **idempotent** (relançable sans perte) et s'occupe de tout :
 
-> **Optionnel — documents Office** : pour convertir .doc/.docx/.odt/.xls/.ppt
-> en PDF, ajoutez `sudo apt install libreoffice-writer libreoffice-calc
-> libreoffice-impress`. Sans LibreOffice, l'option est simplement masquée dans
-> l'interface ; tout le reste (ffmpeg) fonctionne pareil.
+- installe `python3-flask`, `ffmpeg`, `sudo`, `curl` (et LibreOffice avec
+  `--with-libreoffice`, sinon il le propose en cours d'installation) ;
+- crée l'utilisateur de service `nas` et lui donne le droit d'éteindre le PC
+  (`/etc/sudoers.d/nas-poweroff`) ;
+- copie l'application dans `/opt/nas-server`, crée l'arborescence sur
+  `/media/Donnees/NAS` (adaptable avec `--data-root CHEMIN`) ;
+- **génère `/etc/nas-server/config.json`** avec une clé secrète aléatoire, un
+  **jeton ESP32 aléatoire** et un **mot de passe admin aléatoire** — les trois
+  sont affichés à la fin du script (notez-les !) ;
+- installe le démarrage automatique sysVinit (`/etc/init.d/nas-server`) et
+  lance le serveur.
 
-4. Éditez la configuration :
+> Sans LibreOffice, l'option de conversion de documents est simplement masquée
+> dans l'interface ; tout le reste (ffmpeg) fonctionne pareil.
+> Désinstallation propre : `sudo bash scripts/install_antix.sh --uninstall`
+> (les données sont conservées).
+
+4. (Optionnel) La configuration générée reste modifiable à la main :
 
 ```bash
 sudo nano /etc/nas-server/config.json
+sudo /etc/init.d/nas-server restart
 ```
 
-```json
-{
-    "host": "0.0.0.0",
-    "port": 8000,
-    "data_root": "/media/Donnees/NAS",
-    "bootstrap_admin": {"username": "admin", "password": "VOTRE-MOT-DE-PASSE"},
-    "session_days": 30,
-    "default_quota_gb": 10
-}
-```
-
-5. Démarrez et vérifiez :
+5. Vérifiez :
 
 ```bash
 sudo /etc/init.d/nas-server start

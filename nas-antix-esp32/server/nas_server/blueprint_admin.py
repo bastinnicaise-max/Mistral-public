@@ -1,4 +1,5 @@
 import os
+import signal
 import time
 
 from flask import Blueprint, abort, jsonify, request
@@ -86,6 +87,12 @@ def delete_user(user_id):
         abort(404)
     if user_id == admin["id"]:
         return jsonify({"error": "impossible de supprimer son propre compte"}), 400
+    for t in db.q("SELECT * FROM tasks WHERE user_id=? AND status IN ('running','paused')", (user_id,)):
+        if t["pid"] and t["pid"] > 1:
+            try:
+                os.killpg(t["pid"], signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
     db.ex("DELETE FROM sessions WHERE user_id=?", (user_id,))
     db.ex("DELETE FROM notifications WHERE user_id=?", (user_id,))
     db.ex("DELETE FROM tasks WHERE user_id=?", (user_id,))
