@@ -33,6 +33,11 @@ Le script installe python3-flask + ffmpeg, crée l'utilisateur de service `nas`,
 lui donne le droit d'éteindre le PC (`sudoers`), copie l'application dans
 `/opt/nas-server` et enregistre le démarrage automatique (sysVinit, natif antiX).
 
+> **Optionnel — documents Office** : pour convertir .doc/.docx/.odt/.xls/.ppt
+> en PDF, ajoutez `sudo apt install libreoffice-writer libreoffice-calc
+> libreoffice-impress`. Sans LibreOffice, l'option est simplement masquée dans
+> l'interface ; tout le reste (ffmpeg) fonctionne pareil.
+
 4. Éditez la configuration :
 
 ```bash

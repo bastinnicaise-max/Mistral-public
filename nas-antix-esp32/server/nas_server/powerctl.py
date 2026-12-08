@@ -117,8 +117,6 @@ def _tick():
             return
         # Rule: no user activity for the last 30 min before window end
         # -> power off as soon as tasks are paused. Generic inactivity rule too.
-        import datetime
-        base = datetime.datetime(lt.tm_year, lt.tm_mon, lt.tm_mday)
         window_end_ts = time.mktime(
             (lt.tm_year, lt.tm_mon, lt.tm_mday, int(w_end), int((w_end % 1) * 60), 0, 0, 0, -1)
         )

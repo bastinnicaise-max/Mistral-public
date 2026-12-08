@@ -1,6 +1,7 @@
 import os
 import posixpath
 import secrets
+import time
 
 from flask import abort, g
 
@@ -81,6 +82,6 @@ def current_user():
         token = request.cookies.get("nas_session")
         if token:
             row = db.q1("SELECT * FROM sessions WHERE token=?", (token,))
-            if row and row["expires"] > __import__("time").time():
+            if row and row["expires"] > time.time():
                 g._user = db.get_user(row["user_id"])
     return g._user

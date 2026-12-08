@@ -25,14 +25,16 @@
     <div class="toolbar">
       <button id="btnUpload">⬆️ Ajouter des fichiers</button>
       <button id="btnMkdir">📁 Nouveau dossier</button>
-      <button id="btnZip">🗜️ Télécharger le dossier (.zip)</button>
+      <button id="btnZip">🗜️ Dossier (.zip)</button>
+      <button id="btnZipSel" class="hidden">⬇️ Télécharger la sélection (<span id="selCount">0</span>)</button>
+      <button id="btnDelSel" class="hidden danger">🗑️ Corbeille sélection</button>
       <input id="searchBox" placeholder="🔍 Rechercher…">
       <input type="file" id="fileInput" multiple class="hidden">
     </div>
     <div id="breadcrumb" class="crumbs"></div>
     <div id="progressArea" class="hidden"></div>
     <table class="filelist">
-      <thead><tr><th></th><th>Nom</th><th>Taille</th><th>Modifié</th><th>Actions</th></tr></thead>
+      <thead><tr><th></th><th></th><th>Nom</th><th>Taille</th><th>Modifié</th><th>Actions</th></tr></thead>
       <tbody id="fileRows"></tbody>
     </table>
     <div id="emptyMsg" class="muted center hidden">Dossier vide.</div>
@@ -52,9 +54,10 @@
   <section id="view-tasks" class="hidden">
     <div id="windowInfo" class="muted"></div>
     <table class="filelist">
-      <thead><tr><th>#</th><th>Type</th><th>Fichier</th><th>Statut</th><th>Progression</th><th>Message</th><th></th></tr></thead>
+      <thead><tr><th>#</th><th>Fichier</th><th>Statut</th><th>Position</th><th>Restant (est.)</th><th>Progression</th><th>Message</th><th></th></tr></thead>
       <tbody id="taskRows"></tbody>
     </table>
+    <p class="muted">Estimation basée sur la vitesse ffmpeg mesurée en direct ; hors fenêtre de travail, le temps restant s'ajoute à la reprise à 7 h.</p>
   </section>
 
   <!-- CORBEILLE -->

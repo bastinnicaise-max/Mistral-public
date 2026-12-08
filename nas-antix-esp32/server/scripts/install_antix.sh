@@ -13,6 +13,8 @@ DATA_ROOT="${NAS_DATA_ROOT:-/media/Donnees/NAS}"
 echo "=== 1. Paquets nécessaires (antiX/Debian, 32 bits OK) ==="
 apt-get update
 apt-get install -y python3 python3-flask ffmpeg sudo cron
+# Optionnel — documents Office -> PDF (l'interface masque l'option si absent) :
+# apt-get install -y libreoffice-writer libreoffice-calc libreoffice-impress
 
 echo "=== 2. Utilisateur de service '$NAS_USER' ==="
 id -u "$NAS_USER" &>/dev/null || adduser --disabled-password --gecos "NAS Server" "$NAS_USER"

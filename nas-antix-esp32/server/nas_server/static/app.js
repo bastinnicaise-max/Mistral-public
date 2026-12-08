@@ -4,6 +4,8 @@
 let ME = null;
 let CWD = "";
 let CURRENT_VIEW = "files";
+let CAPS = null;
+const SEL = new Set();
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
@@ -84,6 +86,7 @@ async function loadTree() {
   const data = await api("/api/tree?path=" + encodeURIComponent(CWD));
   const rows = $("#fileRows");
   rows.innerHTML = "";
+  SEL.clear(); updateSelectionBar();
   $("#emptyMsg").classList.toggle("hidden", data.entries.length > 0);
 
   const crumbs = $("#breadcrumb");
@@ -98,32 +101,72 @@ async function loadTree() {
 
   for (const e of data.entries) {
     const tr = document.createElement("tr");
-    const icon = e.is_dir ? "📁" : ({ photo: "🖼️", video: "🎬", audio: "🎵" }[e.kind] || "📄");
+    const icon = ICONS[e.kind] || "📄";
+    const p = CWD ? CWD + "/" + e.name : e.name;
     let actions = "";
     if (e.is_dir) {
       actions = `<button onclick="openDir('${esc(e.name)}')">Ouvrir</button>`;
     } else {
-      if (["photo", "video", "audio"].includes(e.kind))
+      if (["photo", "video", "audio", "pdf", "text"].includes(e.kind))
         actions += `<button onclick="viewFile('${esc(e.name)}','${e.kind}')">Voir</button>`;
       actions += `<button onclick="downloadFile('${esc(e.name)}')">⬇️</button>`;
-      if (["video", "audio", "photo"].includes(e.kind))
+      if (["video", "audio", "photo", "doc"].includes(e.kind))
         actions += `<button onclick="openTaskModal('${esc(e.name)}','${e.kind}')">⚙️ Transformer</button>`;
     }
     actions += `<button onclick="askRename('${esc(e.name)}')">✏️</button>`;
     actions += `<button onclick="askShare('${esc(e.name)}')">🔗</button>`;
     actions += `<button onclick="askDelete('${esc(e.name)}')">🗑️</button>`;
     tr.innerHTML = `
+      <td><input type="checkbox" class="selbox" data-p="${p}"></td>
       <td class="icon">${icon}</td>
       <td>${e.name}</td>
       <td>${e.is_dir ? "—" : fmtSize(e.size)}</td>
       <td>${fmtDate(e.mtime)}</td>
       <td class="rowactions">${actions}</td>`;
+    tr.querySelector(".selbox").onchange = (ev) => {
+      if (ev.target.checked) SEL.add(p); else SEL.delete(p);
+      updateSelectionBar();
+    };
     rows.appendChild(tr);
   }
   ME.remaining_bytes = data.remaining_bytes;
   renderQuota();
 }
+
+async function zipSelection() {
+  if (!SEL.size) return;
+  toast("Préparation du zip…");
+  const r = await fetch("/api/zip_multi", { method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ paths: Array.from(SEL) }) });
+  if (!r.ok) { toast("Erreur zip", "error"); return; }
+  const blob = await r.blob();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "selection.zip";
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+async function deleteSelection() {
+  if (!SEL.size || !confirm("Mettre " + SEL.size + " élément(s) à la corbeille ?")) return;
+  for (const p of SEL) {
+    await api("/api/delete", { method: "POST", json: { path: p } });
+  }
+  toast("Sélection mise à la corbeille", "success");
+  loadTree();
+}
 function esc(s) { return s.replace(/\\/g, "\\\\").replace(/'/g, "\\'"); }
+
+const ICONS = { dir: "📁", photo: "🖼️", video: "🎬", audio: "🎵", pdf: "📕",
+  text: "📄", doc: "📘", archive: "🗜️", other: "📄" };
+
+function updateSelectionBar() {
+  const n = SEL.size;
+  document.getElementById("selCount").textContent = n;
+  document.getElementById("btnZipSel").classList.toggle("hidden", n === 0);
+  document.getElementById("btnDelSel").classList.toggle("hidden", n === 0);
+}
 function openDir(name) { CWD = CWD ? CWD + "/" + name : name; loadTree(); }
 function downloadFile(name) {
   location.href = "/api/download?path=" + encodeURIComponent(CWD ? CWD + "/" + name : name);
@@ -223,6 +266,12 @@ function viewFile(name, kind, path) {
   if (kind === "photo") c.innerHTML = `<img src="${url}">`;
   else if (kind === "video") c.innerHTML = `<video controls autoplay src="${url}"></video>`;
   else if (kind === "audio") c.innerHTML = `<div><h3 style="text-align:center">${name}</h3><audio controls autoplay src="${url}"></audio></div>`;
+  else if (kind === "pdf") c.innerHTML = `<iframe src="${url}" style="width:94vw;height:82vh;border:0"></iframe>`;
+  else if (kind === "text") {
+    c.innerHTML = `<pre id="textPreview" class="textpre">chargement…</pre>`;
+    fetch("/api/text?path=" + encodeURIComponent(p))
+      .then(r => r.text()).then(t => { document.getElementById("textPreview").textContent = t; });
+  }
   openModal("viewer");
 }
 function closeViewer() {
@@ -231,11 +280,20 @@ function closeViewer() {
 }
 
 /* ---------- tâches ---------- */
+function fmtEta(s) {
+  if (s == null) return "—";
+  if (s < 90) return s + " s";
+  if (s < 5400) return Math.round(s / 60) + " min";
+  const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+  return h + " h " + String(m).padStart(2, "0");
+}
+
 async function loadTasks() {
   const data = await api("/api/tasks");
   $("#windowInfo").textContent =
     `Fenêtre de travail : ${data.window[0]}h–${data.window[1]}h — ` +
-    (data.in_window ? "✅ dans la fenêtre (les tâches tournent)" : "⏸ hors fenêtre (tâches en pause jusqu'à " + data.window[0] + "h)");
+    (data.in_window ? "✅ dans la fenêtre (les tâches tournent)" : "⏸ hors fenêtre (tâches en pause jusqu'à " + data.window[0] + "h)") +
+    ` — vitesse ffmpeg : ×${data.speed}`;
   const rows = $("#taskRows");
   rows.innerHTML = "";
   for (const t of data.tasks) {
@@ -243,9 +301,12 @@ async function loadTasks() {
     const active = ["pending", "running", "paused"].includes(t.status);
     const pct = t.status === "running" ? `<div class="progressline"><div style="width:${t.progress}%"></div></div> ${t.progress.toFixed(0)}%`
       : (t.status === "done" ? "100%" : "—");
-    tr.innerHTML = `<td>${t.id}</td><td>${t.kind}</td><td title="${t.src}">${t.src.split("/").pop()}</td>
+    const pos = t.position ? (t.position === 1 ? "▶️ en cours" : `${t.position}ᵉ`) : "—";
+    const eta = (t.status === "running" || t.status === "pending") ? fmtEta(t.eta_seconds) : "—";
+    tr.innerHTML = `<td>${t.id}</td><td title="${t.src}">${t.src.split("/").pop()}</td>
       <td><span class="st st-${t.status}">${stLabel(t.status)}</span></td>
-      <td>${pct}</td><td class="muted">${t.message || ""}</td>
+      <td>${pos}</td><td>${eta}</td><td>${pct}</td>
+      <td class="muted">${t.message || ""}</td>
       <td>${active ? `<button onclick="cancelTask(${t.id})">✕</button>` : ""}</td>`;
     rows.appendChild(tr);
   }
@@ -259,28 +320,64 @@ async function cancelTask(id) {
   loadTasks();
 }
 
-const VIDEO_FORMATS = ["mp4", "mkv", "webm", "avi", "mov", "flv", "mp3", "m4a", "wav", "ogg", "flac"];
-const AUDIO_FORMATS = ["mp3", "wav", "ogg", "flac", "m4a", "opus"];
-const PHOTO_FORMATS = ["jpg", "png", "webp", "bmp", "gif", "tiff"];
-
-function openTaskModal(name, kind) {
+async function openTaskModal(name, kind) {
+  if (!CAPS) { try { CAPS = await api("/api/capabilities"); } catch (e) { CAPS = {}; } }
   $("#taskModalTitle").textContent = "Transformer : " + name;
   const body = $("#taskModalBody");
-  const formats = kind === "video" ? VIDEO_FORMATS : kind === "audio" ? AUDIO_FORMATS : PHOTO_FORMATS;
+  const path = CWD ? CWD + "/" + name : name;
+
+  if (kind === "doc") {
+    if (CAPS.doc_convert) {
+      body.innerHTML = `
+        <div class="stack">
+          <p>Convertir ce document en <b>PDF</b> (via LibreOffice).</p>
+          <label><input type="checkbox" id="tReplace"> Remplacer le fichier original (déconseillé)</label>
+        </div>`;
+      $("#taskSubmit").onclick = async () => {
+        await api("/api/task", { method: "POST", json: { path, kind: "document", format: "pdf",
+          replace_original: $("#tReplace").checked } });
+        closeModal("taskModal"); toast("Conversion ajoutée à la file", "success"); showView("tasks");
+      };
+      openModal("taskModal");
+    } else {
+      body.innerHTML = `<p>La conversion de documents nécessite LibreOffice sur le serveur.
+      Installez-le avec : <code>sudo apt install libreoffice-writer libreoffice-calc libreoffice-impress</code></p>`;
+      $("#taskSubmit").style.display = "none";
+      openModal("taskModal");
+    }
+    return;
+  }
+
   const isVideo = kind === "video";
+  const capKey = isVideo ? "video" : kind === "audio" ? "audio" : "photo";
+  const avail = Object.entries((CAPS[capKey] || {})).filter(([, ok]) => ok).map(([f]) => f);
+  if (!avail.length) {
+    body.innerHTML = `<p>⚠️ ffmpeg est absent ou incapable de convertir vers ces formats sur ce serveur.</p>`;
+    $("#taskSubmit").style.display = "none";
+    openModal("taskModal");
+    return;
+  }
+  const vcodecs = (CAPS.vcodecs || []);
   body.innerHTML = `
     <div class="stack">
-      <label>Format cible <select id="tFormat">${formats.map(f => `<option>${f}</option>`).join("")}</select></label>
+      <label>Format cible <select id="tFormat">${avail.map(f => `<option>${f}</option>`).join("")}</select></label>
       <label><input type="checkbox" id="tReplace"> Remplacer le fichier original</label>
       <label><input type="checkbox" id="tKeepSmaller" checked> Ne garder le nouveau que s'il est plus petit</label>
+      ${isVideo ? `
+      <details><summary class="muted">✂️ Couper un extrait</summary>
+        <div class="stack">
+          <label>Début (ex 0:30 ou 90) <input id="tStart" placeholder="0:00"></label>
+          <label>Fin (ex 2:15) <input id="tEnd" placeholder=""></label>
+          <label><input type="checkbox" id="tReencode"> Réencoder pendant la coupe (plus lent, plus précis)</label>
+        </div>
+      </details>` : ""}
       <details><summary class="muted">Options avancées</summary>
         <div class="stack">
           ${isVideo ? `
           <label>Largeur (0 = inchangée) <input id="tScale" type="number" placeholder="1280"></label>
           <label>FPS (0 = inchangé) <input id="tFps" type="number" placeholder="30"></label>
           <label>Codec vidéo <select id="tVcodec">
-            <option value="">auto</option><option>libx264</option><option>mpeg4</option>
-            <option>libvpx-vp9</option><option>copy</option></select></label>
+            <option value="">auto</option>${vcodecs.map(c => `<option>${c}</option>`).join("")}</select></label>
           <label>CRF qualité x264 (18 = excellent, 28 = compressé) <input id="tCrf" type="number" placeholder="23"></label>
           <label>Bitrate vidéo (ex 2M) <input id="tVbitrate" placeholder="2M"></label>
           <label>Bitrate audio (ex 128k) <input id="tAbitrate" placeholder="128k"></label>`
@@ -292,10 +389,14 @@ function openTaskModal(name, kind) {
         </div>
       </details>
     </div>`;
+  $("#taskSubmit").style.display = "";
   $("#taskSubmit").onclick = async () => {
+    const start = $("#tStart")?.value.trim() || "";
+    const end = $("#tEnd")?.value.trim() || "";
+    const isCut = isVideo && (start !== "" || end !== "");
     const payload = {
-      path: CWD ? CWD + "/" + name : name,
-      kind: kind === "video" ? (isCutWanted() ? "cut" : "convert") : "convert",
+      path,
+      kind: isCut ? "cut" : "convert",
       format: $("#tFormat").value,
       replace_original: $("#tReplace").checked,
       keep_if_smaller: $("#tKeepSmaller").checked,
@@ -306,6 +407,8 @@ function openTaskModal(name, kind) {
       vbitrate: $("#tVbitrate")?.value || null,
       abitrate: $("#tAbitrate")?.value || null,
       quality: $("#tQuality")?.value || null,
+      start, end,
+      reencode: !!(isCut && $("#tReencode") && $("#tReencode").checked),
     };
     await api("/api/task", { method: "POST", json: payload });
     closeModal("taskModal");
@@ -314,7 +417,6 @@ function openTaskModal(name, kind) {
   };
   openModal("taskModal");
 }
-function isCutWanted() { return false; }
 
 /* ---------- corbeille ---------- */
 async function loadTrash() {
@@ -371,6 +473,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   renderQuota();
   showView("files");
   loadNotifications();
+  api("/api/capabilities").then(c => { CAPS = c; }).catch(() => {});
 
   $$(".tab[data-view]").forEach(b => b.onclick = () => showView(b.dataset.view));
   $$(".gkind").forEach(b => b.onclick = () => {
@@ -393,6 +496,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     loadTree();
   });
   $("#btnZip").onclick = () => { location.href = "/api/zip?path=" + encodeURIComponent(CWD); };
+  $("#btnZipSel").onclick = zipSelection;
+  $("#btnDelSel").onclick = deleteSelection;
   $("#btnEmptyTrash").onclick = async () => {
     if (!confirm("Vider définitivement la corbeille ?")) return;
     const d = await api("/api/empty_trash", { method: "POST" });

@@ -68,10 +68,16 @@ def tree():
                 "is_dir": e.is_dir(),
                 "size": st.st_size if e.is_file() else 0,
                 "mtime": int(st.st_mtime),
-                "kind": taskrunner.media_kind(e.name) if e.is_file() else "dir",
+                "kind": taskrunner.file_kind(e.name) if e.is_file() else "dir",
             })
     entries.sort(key=lambda x: (not x["is_dir"], x["name"].lower()))
     return jsonify({"path": rel, "entries": entries, "remaining_bytes": _remaining(user)})
+
+
+@bp.route("/api/capabilities")
+def capabilities():
+    user = _need_user()
+    return jsonify(taskrunner.capabilities())
 
 
 @bp.route("/api/search")
@@ -238,6 +244,42 @@ def zip_folder():
 
 # --- rename / move --------------------------------------------------------
 
+@bp.route("/api/zip_multi", methods=["POST"])
+def zip_multi():
+    user = _need_user()
+    rels = (request.json or {}).get("paths", [])[:200]
+    if not rels:
+        abort(400)
+    resolved = []
+    for rel in rels:
+        p = _user_path(user, rel)
+        if os.path.exists(p):
+            resolved.append((p, rel))
+    if not resolved:
+        abort(404)
+    os.makedirs(paths.tmp_dir(), exist_ok=True)
+    out = os.path.join(paths.tmp_dir(), "sel_%s_%d.zip" % (user["username"], int(time.time() * 1000)))
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+        for p, rel in resolved:
+            if os.path.isdir(p):
+                for dirpath, dirnames, filenames in os.walk(p):
+                    dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+                    for fn in filenames:
+                        fp = os.path.join(dirpath, fn)
+                        zf.write(fp, os.path.join(rel, os.path.relpath(fp, p)))
+            else:
+                zf.write(p, os.path.basename(p))
+
+    @after_this_request
+    def _cleanup(response):
+        try:
+            os.remove(out)
+        except OSError:
+            pass
+        return response
+    return send_file(out, as_attachment=True, download_name="selection.zip")
+
+
 @bp.route("/api/rename", methods=["POST"])
 def rename():
     user = _need_user()
@@ -396,6 +438,19 @@ def gallery():
     return jsonify({"items": items[:500]})
 
 
+@bp.route("/api/text")
+def text_preview():
+    user = _need_user()
+    p = _user_path(user, request.args.get("path", ""))
+    if not os.path.isfile(p):
+        abort(404)
+    if taskrunner.file_kind(p) not in ("text",):
+        abort(400)
+    with open(p, "rb") as f:
+        data = f.read(200 * 1024)
+    return data.decode("utf-8", "replace"), 200, {"Content-Type": "text/plain; charset=utf-8"}
+
+
 # --- tasks ----------------------------------------------------------------
 
 @bp.route("/api/task", methods=["POST"])
@@ -404,17 +459,14 @@ def create_task():
     data = request.json or {}
     rel = data.get("path", "")
     kind = data.get("kind", "convert")
-    if kind not in ("convert", "cut", "compress"):
+    if kind not in ("convert", "cut", "compress", "document"):
         abort(400)
     src = _user_path(user, rel)
     if not os.path.isfile(src):
         abort(404)
-    if not taskrunner.FFMPEG:
-        return jsonify({"error": "ffmpeg absent sur ce serveur"}), 500
     p = {
         "mode": kind,
         "format": (data.get("format") or "").lower().lstrip("."),
-        "media_kind": taskrunner.media_kind(src),
         "replace_original": bool(data.get("replace_original")),
         "keep_if_smaller": bool(data.get("keep_if_smaller")),
         "vcodec": data.get("vcodec") or None,
@@ -430,10 +482,25 @@ def create_task():
         "end": data.get("end") or None,
         "reencode": bool(data.get("reencode")),
     }
-    if not p["format"]:
-        return jsonify({"error": "format cible manquant"}), 400
-    if p["format"] in taskrunner.AUDIO_DEFAULTS:
-        p["media_kind"] = "audio"
+    if kind == "document":
+        if not taskrunner.LIBREOFFICE:
+            return jsonify({"error": "LibreOffice absent : installez-le pour convertir les documents"}), 400
+        if taskrunner.file_kind(src) not in ("doc", "text", "photo"):
+            return jsonify({"error": "type de document non convertible"}), 400
+        p["media_kind"] = "doc"
+        p["format"] = "pdf"
+    else:
+        if not taskrunner.FFMPEG:
+            return jsonify({"error": "ffmpeg absent sur ce serveur"}), 500
+        p["media_kind"] = taskrunner.media_kind(src)
+        if not p["format"]:
+            return jsonify({"error": "format cible manquant"}), 400
+        if p["format"] in taskrunner.AUDIO_DEFAULTS:
+            p["media_kind"] = "audio"
+        if not taskrunner.format_ok(p["media_kind"], p["format"]):
+            return jsonify({"error": "format %s non pris en charge par ce ffmpeg" % p["format"]}), 400
+        if p["media_kind"] in ("video", "audio"):
+            p["duration_ms"] = taskrunner.duration_ms(src)
     task_id = taskrunner.create_task(user, kind, p, src)
     return jsonify({"ok": True, "task_id": task_id})
 
@@ -443,13 +510,22 @@ def list_tasks():
     user = _need_user()
     rows = db.q("SELECT * FROM tasks WHERE user_id=? ORDER BY id DESC LIMIT 100", (user["id"],))
     now = int(time.time())
+    qv = {e["id"]: e for e in taskrunner.queue_view(user["id"])}
     for t in rows:
         t["params"] = json.loads(t["params"])
         if t["status"] == "running" and t["finished"] == 0:
             t["elapsed"] = now - (t["started"] or now)
+        info = qv.get(t["id"])
+        if info and t["status"] in ("running", "pending"):
+            t["position"] = info["position"]
+            t["eta_seconds"] = info["eta_seconds"]
+        else:
+            t["position"] = None
+            t["eta_seconds"] = None
     return jsonify({"tasks": rows, "window": [app_settings.get_float("window_start", 7),
                                               app_settings.get_float("window_end", 18)],
-                    "in_window": taskrunner.in_window()})
+                    "in_window": taskrunner.in_window(),
+                    "speed": app_settings.get("encode_speed", "1.5")})
 
 
 @bp.route("/api/tasks/<int:task_id>/cancel", methods=["POST"])
@@ -460,7 +536,7 @@ def cancel_task(task_id):
         abort(404)
     if t["status"] == "pending":
         db.ex("UPDATE tasks SET status='cancelled', finished=? WHERE id=?", (int(time.time()), task_id))
-    elif t["status"] in ("running", "paused") and t["pid"]:
+    elif t["status"] in ("running", "paused") and t["pid"] and t["pid"] > 1:
         try:
             os.killpg(t["pid"], signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
@@ -468,11 +544,13 @@ def cancel_task(task_id):
                 os.kill(t["pid"], signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass
-        if t["dst"] and os.path.exists(t["dst"]):
-            try:
-                os.remove(t["dst"])
-            except OSError:
-                pass
+        params = json.loads(t["params"]) if isinstance(t["params"], str) else t["params"]
+        for f in (t["dst"], (t["dst"] or "") + ".part2", params.get("_part1")):
+            if f and os.path.exists(f):
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
         db.ex("UPDATE tasks SET status='cancelled', pid=0, finished=? WHERE id=?",
               (int(time.time()), task_id))
     else:

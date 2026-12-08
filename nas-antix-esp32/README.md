@@ -20,7 +20,20 @@ relais branché sur le bouton power.
 - **Tâches de transformation** : conversion (mp4→mp3, mkv→mp4, jpg→png, mp3→wav…),
   coupure de vidéos, compression avec choix du codec/bitrate/CRF/résolution/fps ;
   option « remplacer l'original » et « garder l'original si le résultat est plus
-  grand » (notification à la prochaine connexion)
+  grand » (notification à la prochaine connexion) ; documents Office → PDF via
+  LibreOffice (optionnel)
+- **Formats proposés = formats réellement possibles** : les encodeurs du ffmpeg
+  installé sont sondés au démarrage (H.264, H.265, VP9, AV1 sur antiX 23 ; un
+  format impossible comme H.266 n'est jamais affiché)
+- **File d'attente avec tableau de bord** : position de chaque tâche, temps
+  restant estimé (vitesse ffmpeg mesurée en direct + durées ffprobe),
+  progression, annulation
+- **Reprise après redémarrage** : la partie déjà encodée d'une vidéo est
+  conservée, le reste est réencodé à partir de l'offset exact puis les deux
+  parties sont assemblées sans perte supplémentaire
+- **Aperçus intégrés** : images, vidéos (streaming), audio, **PDF** (rendu
+  navigateur), **texte/code** (txt, md, csv, json, srt, py…)
+- **Téléchargement multiple** : sélection de fichiers/dossiers → zip
 - Les tâches tournent **de 7 h à 18 h** : hors fenêtre, pause automatique et
   reprise le lendemain (rallumage programmé à 7 h si des tâches attendent) ;
   après un redémarrage, les tâches interrompues repartent seules
