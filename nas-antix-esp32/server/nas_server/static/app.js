@@ -651,41 +651,38 @@ function showView(v) {
 
 /* ---------- init ---------- */
 document.addEventListener("DOMContentLoaded", async () => {
-  ME = await api("/api/me");
-  renderQuota();
-  showView("files");
-  loadNotifications();
-  api("/api/capabilities").then(c => { CAPS = c; }).catch(() => {});
-
+  // branchement défensif d'abord : si une donnée initiale échoue (session
+  // expirée, serveur qui redémarre), les boutons restent fonctionnels
+  const on = (sel, ev, fn) => { const el = $(sel); if (el) el[ev] = fn; };
   $$(".tab[data-view]").forEach(b => b.onclick = () => showView(b.dataset.view));
   $$(".gkind").forEach(b => b.onclick = () => {
     $$(".gkind").forEach(x => x.classList.remove("active"));
     b.classList.add("active");
     loadGallery(b.dataset.kind);
   });
-  $("#bell").onclick = () => {
+  on("#bell", "onclick", () => {
     $("#notifPanel").classList.toggle("hidden");
     if (!$("#notifPanel").classList.contains("hidden")) {
       api("/api/notifications/read", { method: "POST" }).then(() => {
         ME.unread_notifications = 0; $("#bellCount").classList.add("hidden");
       });
     }
-  };
-  $("#btnUpload").onclick = () => $("#fileInput").click();
-  $("#fileInput").onchange = (e) => { uploadFiles(Array.from(e.target.files)); e.target.value = ""; };
-  $("#btnMkdir").onclick = () => promptModal("Nom du nouveau dossier :", "", async (v) => {
+  });
+  on("#btnUpload", "onclick", () => $("#fileInput").click());
+  on("#fileInput", "onchange", (e) => { uploadFiles(Array.from(e.target.files)); e.target.value = ""; });
+  on("#btnMkdir", "onclick", () => promptModal("Nom du nouveau dossier :", "", async (v) => {
     await api("/api/mkdir", { method: "POST", json: { path: CWD ? CWD + "/" + v : v } });
     loadTree();
-  });
-  $("#btnZip").onclick = () => zipTask([CWD || ""], (CWD.split("/").pop() || "archive") + ".zip", "");
-  $("#btnZipSel").onclick = zipSelection;
-  $("#btnDelSel").onclick = deleteSelection;
-  $("#btnEmptyTrash").onclick = async () => {
+  }));
+  on("#btnZip", "onclick", () => zipTask([CWD || ""], (CWD.split("/").pop() || "archive") + ".zip", ""));
+  on("#btnZipSel", "onclick", zipSelection);
+  on("#btnDelSel", "onclick", deleteSelection);
+  on("#btnEmptyTrash", "onclick", async () => {
     if (!confirm("Vider définitivement la corbeille ?")) return;
     const d = await api("/api/empty_trash", { method: "POST" });
     ME.remaining_bytes = d.remaining_bytes; renderQuota(); loadTrash();
-  };
-  $("#searchBox").addEventListener("keydown", async (e) => {
+  });
+  on("#searchBox", "onkeydown", async (e) => {
     if (e.key !== "Enter") return;
     const q = e.target.value.trim();
     if (!q) { loadTree(); return; }
@@ -703,8 +700,18 @@ document.addEventListener("DOMContentLoaded", async () => {
       rows.appendChild(tr);
     }
   });
-  $("#btnDlAdd").onclick = addLinks;
-  loadSuggestions(false).catch(() => {});
+  on("#btnDlAdd", "onclick", addLinks);
+  try {
+    ME = await api("/api/me");
+    renderQuota();
+    showView("files");
+    loadNotifications();
+    api("/api/capabilities").then(c => { CAPS = c; }).catch(() => {});
+    loadSuggestions(false).catch(() => {});
+  } catch (e) {
+    toast("Session expirée ou serveur injoignable — rechargez la page.", "error", 10000);
+    showView("files");
+  }
   setInterval(() => {
     if (CURRENT_VIEW === "tasks") loadTasks();
     if (CURRENT_VIEW === "links") loadLinks();

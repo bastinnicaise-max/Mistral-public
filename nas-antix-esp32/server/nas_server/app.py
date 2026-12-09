@@ -45,6 +45,19 @@ def create_app(start_threads=True):
     app.register_blueprint(blueprint_admin.bp)
     app.register_blueprint(blueprint_esp32.bp)
 
+    @app.context_processor
+    def _asset_version():
+        # cache-busting : /static/app.js?v=<mtime> — le navigateur recharge
+        # le JS/CSS dès qu'on met le code à jour (sinon il peut garder une
+        # vieille version en cache pendant des jours, avec des boutons morts)
+        import os
+        def asset_v(name):
+            try:
+                return str(int(os.stat(os.path.join(app.static_folder, name)).st_mtime))
+            except OSError:
+                return "0"
+        return {"asset_v": asset_v}
+
     @app.errorhandler(401)
     def _401(e):
         return {"error": "unauthorized"}, 401
