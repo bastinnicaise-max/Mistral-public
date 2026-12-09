@@ -9,7 +9,8 @@
 #  Options :
 #      --data-root CHEMIN     racine des données (défaut : /media/Donnees/NAS)
 #      --admin-pass PASS      mot de passe admin UNIQUE (interface NAS + ESP32)
-#      --esp-ip IP            IP statique de l'ESP32 (défaut : 192.168.1.4)
+#      --esp-ip IP            IP statique de l'ESP32 (optionnel ; sinon
+#                             automatique via mDNS : http://nas-power.local)
 #      --with-libreoffice     installe aussi LibreOffice (documents -> PDF)
 #      --no-libreoffice       ne même pas demander
 #      --uninstall            désinstalle le service (les données sont gardées)
@@ -33,7 +34,7 @@ DATA_ROOT="${NAS_DATA_ROOT:-/media/Donnees/NAS}"
 WITH_LIBREOFFICE="ask"
 ADMIN_PASS="${ADMIN_PASS:-}"
 ADMIN_PASS_EXPLICIT="${ADMIN_PASS_EXPLICIT:-0}"
-ESP_IP="${ESP_IP:-192.168.1.4}"
+ESP_IP="${ESP_IP:-}"   # vide = automatique (mDNS nas-power.local, recommandé)
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -90,8 +91,9 @@ fi
 step "1/9 Paquets nécessaires (antiX / Debian, 32 bits OK)"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq python3 python3-flask ffmpeg sudo curl >/dev/null
-echo "  python3, flask, ffmpeg, sudo, curl : OK"
+apt-get install -y -qq python3 python3-flask ffmpeg sudo curl \
+  avahi-daemon avahi-utils libnss-mdns >/dev/null
+echo "  python3, flask, ffmpeg, sudo, curl, avahi (mDNS) : OK"
 
 if command -v yt-dlp >/dev/null 2>&1; then
   echo "  yt-dlp : $(yt-dlp --version 2>/dev/null || echo présent)"
@@ -213,7 +215,7 @@ else
   warn "le serveur n'a pas répondu — regardez /var/log/nas-server.log"
 fi
 
-step "9/9 ESP32 : mot de passe unique + IP statique + provisionnement"
+step "9/9 ESP32 : mot de passe unique + adresse + provisionnement"
 PORT="$(python3 -c 'import json;print(json.load(open("/etc/nas-server/config.json"))["port"])' 2>/dev/null || echo 8000)"
 ESP_CFG="$(EXPLICIT="$ADMIN_PASS_EXPLICIT" FRESH="$CFG_STATE" ADMIN_PASS="$ADMIN_PASS" ESP_TOKEN="$ESP_TOKEN" ESP_IP="$ESP_IP" NAS_IP="${IP:-}" PORT="$PORT" python3 <<'PY'
 import sys, os, json
@@ -229,7 +231,7 @@ try:
     if tok and not st.get("esp32_token"):
         st.set("esp32_token", tok)
     if not st.get("esp32_url"):
-        st.set("esp32_url", "http://%s" % esp_ip)
+        st.set("esp32_url", ("http://%s" % esp_ip) if esp_ip else "http://nas-power.local")
     fresh_pass = os.environ.get("EXPLICIT") == "1" or os.environ.get("FRESH") == "fresh"
     if ap and fresh_pass:
         st.set("esp32_admin_pass", ap)
@@ -242,7 +244,7 @@ except Exception as e:
 PY
 )"
 case "$ESP_CFG" in
-  OK) echo "  réglages ESP32 écrits (mot de passe admin unique, IP $ESP_IP)." ;;
+  OK) echo "  réglages ESP32 écrits (mot de passe admin unique, adresse $([ -n "$ESP_IP" ] && echo "$ESP_IP" || echo "nas-power.local (auto)"))." ;;
   *)  warn "réglages ESP32 non écrits ($ESP_CFG) — à faire dans l'interface admin." ;;
 esac
 
@@ -255,7 +257,7 @@ echo "  -> il sert à la fois pour l'interface NAS et pour l'arrêt forcé ESP32
 echo "     Notez-le : il ne sera plus affiché."
 echo "     (déjà changé dans l'interface ? relancez avec --admin-pass pour réaligner)"
 echo
-echo "  ÉTAPE 1 — Notez l'adresse de l'ESP32 : http://${ESP_IP} (statique)"
+echo "  ÉTAPE 1 — Adresse de l'ESP32 : http://nas-power.local (automatique,$([ -n "$ESP_IP" ] && echo " statique $ESP_IP" || echo " rien à connaître"))"
 echo "           et l'adresse du NAS : http://${IP:-IP-DU-PC}:${PORT}/"
 echo
 echo "  ÉTAPE 2 — Flashez l'ESP32 (depuis un autre PC, dossier du dépôt) :"
@@ -263,10 +265,11 @@ echo "           cd nas-antix-esp32/esp32 && pio run -t upload"
 echo
 echo "  ÉTAPE 3 — Au premier démarrage, l'ESP32 ouvre un WiFi « NAS-Power »"
 echo "           (mot de passe : config1234). Connectez-vous, ouvrez"
-echo "           http://192.168.4.1, choisissez votre box, vérifiez l'IP"
-echo "           statique (${ESP_IP}) et Enregistrez. L'ESP32 redémarre."
-echo "           Rien d'autre à saisir : URL, jeton et mot de passe sont"
-echo "           envoyés automatiquement par le PC (provisionnement)."
+echo "           http://192.168.4.1 (ou http://nas-power.local), choisissez"
+echo "           votre box dans la liste, mot de passe, Enregistrez."
+echo "           L'ESP32 redémarre et rejoint votre box."
+echo "           Rien d'autre à saisir : IP (automatique), URL, jeton et"
+echo "           mot de passe sont échangés tout seuls avec le PC."
 echo ""
 echo "  ÉTAPE 4 — Vérification : interface admin → bouton « Synchroniser"
 echo "           l'ESP32 », ou attendez 1 min : le serveur le fait seul"

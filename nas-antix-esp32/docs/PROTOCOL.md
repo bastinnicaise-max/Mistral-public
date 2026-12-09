@@ -27,6 +27,15 @@ Ce ping **ne compte pas** comme activité utilisateur.
 
 ## ESP32 → endpoints appelés par le PC
 
+### `POST /esp32/register` (jeton requis)
+```json
+{"ip": "192.168.1.77"}
+```
+L'ESP32 annonce son adresse au démarrage et à chaque changement d'IP (DHCP) :
+le serveur met à jour son réglage `esp32_url` tout seul. L'ESP32 est aussi
+joignable en mDNS sous **`nas-power.local`** (le serveur résout via avahi si
+besoin).
+
 ### `POST /api/wake` (jeton requis)
 ```json
 {"enabled": true, "hour": 7, "minute": 0}
