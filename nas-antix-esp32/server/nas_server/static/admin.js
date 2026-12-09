@@ -159,9 +159,14 @@ document.addEventListener("DOMContentLoaded", () => {
   };
   $("#btnEspSync").onclick = async () => {
     $("#espSyncMsg").textContent = "Synchronisation en cours…";
-    const d = await api("/api/admin/power", { method: "POST", json: { action: "esp_sync" } });
-    $("#espSyncMsg").textContent = d.note || (d.ok ? "OK" : "Échec");
-    toast(d.note || (d.ok ? "ESP32 synchronisé" : "Échec de synchronisation"), d.ok ? "success" : "error", 8000);
+    try {
+      const d = await api("/api/admin/power", { method: "POST", json: { action: "esp_sync" } });
+      $("#espSyncMsg").textContent = d.note || (d.ok ? "OK" : "Échec");
+      toast(d.note || (d.ok ? "ESP32 synchronisé" : "Échec de synchronisation"), d.ok ? "success" : "error", 8000);
+      loadSettings();   // affiche le jeton (régénéré si besoin) et les champs à jour
+    } catch (e) {
+      $("#espSyncMsg").textContent = "Échec de la requête de synchronisation.";
+    }
   };
   $("#pwShutdown").onclick = () => confirm("Éteindre le PC après les tâches actives ?") &&
     powerAction("shutdown");

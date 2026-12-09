@@ -139,8 +139,18 @@ def set_settings():
     allowed = {"inactivity_minutes", "window_start", "window_end", "esp32_url", "esp32_token",
                "esp32_admin_pass", "disk_margin_mb", "trash_days", "weather_lat", "weather_lon", "weather_city"}
     for k, v in data.items():
-        if k in allowed:
-            app_settings.set(k, v)
+        if k not in allowed:
+            continue
+        v = v.strip() if isinstance(v, str) else v
+        # secrets : champ laissé vide = on garde la valeur actuelle (jamais d'effacement
+        # accidentel) ; URL vide = retour au nom mDNS automatique
+        if k == "esp32_token" and not v:
+            continue
+        if k == "esp32_admin_pass" and not v:
+            continue
+        if k == "esp32_url" and not v:
+            v = "http://nas-power.local"
+        app_settings.set(k, v)
     db.log_activity(admin["id"], "settings", str({k: data[k] for k in data if k in allowed}))
     return jsonify({"ok": True})
 
