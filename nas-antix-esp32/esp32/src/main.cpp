@@ -39,10 +39,17 @@ String lastRegisteredIP;
 
 bool portalMode = false;
 String portalNote;
+// résultats du dernier scan WiFi, remplis HORS mode AP : un scan synchrone
+// pendant que l'AP est actif déconnecte les clients du portail (le téléphone
+// repart sur son propre réseau avant que le formulaire ne soit envoyé)
+String cachedNetworks[PORTAL_SCAN_MAX];
+int cachedCount = 0;
 bool wakeEnabled = false;
 int wakeHour = DEFAULT_WAKE_HOUR, wakeMin = DEFAULT_WAKE_MIN;
 
 int pcTasksRunning = 0, pcTasksWaiting = 0;
+
+#define PORTAL_SCAN_MAX 20
 
 // ---------------- relais ----------------
 
@@ -217,6 +224,40 @@ void tickWakeSchedule() {
 
 // ---------------- portail de configuration (AP) ----------------
 
+void doScan() {
+  cachedCount = 0;
+  Serial.println("[scan] recherche des réseaux WiFi (2,4 GHz)...");
+  int n = WiFi.scanNetworks();
+  for (int i = 0; i < n && cachedCount < PORTAL_SCAN_MAX; i++) {
+    String s = WiFi.SSID(i);
+    if (!s.length()) continue;   // réseau masqué : non sélectionnable
+    const char* sec = "?";
+    switch (WiFi.encryptionType(i)) {
+      case WIFI_AUTH_OPEN: sec = "ouvert"; break;
+      case WIFI_AUTH_WEP: sec = "WEP (non supporté)"; break;
+      case WIFI_AUTH_WPA_PSK: sec = "WPA"; break;
+      case WIFI_AUTH_WPA2_PSK: sec = "WPA2"; break;
+      case WIFI_AUTH_WPA_WPA2_PSK: sec = "WPA/WPA2"; break;
+      case WIFI_AUTH_WPA2_ENTERPRISE: sec = "WPA2-entreprise"; break;
+      case WIFI_AUTH_WPA3_PSK: sec = "WPA3 seul"; break;
+      case WIFI_AUTH_WPA2_WPA3_PSK: sec = "WPA2/WPA3"; break;
+      default: break;
+    }
+    Serial.printf("[scan] %2d) '%s' canal=%d %s rssi=%d\n", cachedCount + 1,
+                  s.c_str(), WiFi.channel(i), sec, WiFi.RSSI(i));
+    cachedNetworks[cachedCount++] = s;
+  }
+  WiFi.scanDelete();
+  Serial.printf("[scan] %d réseau(x) nommé(s) trouvé(s)\n", cachedCount);
+}
+
+bool ssidInCache(const char* ssid) {
+  for (int i = 0; i < cachedCount; i++) {
+    if (cachedNetworks[i] == ssid) return true;
+  }
+  return false;
+}
+
 const char PORTAL_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html><html lang="fr"><head>
 <meta charset="utf-8"><title>NAS-Power — Configuration</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -237,16 +278,40 @@ input{width:100%;padding:8px;margin:4px 0 12px}button{padding:10px 20px}</style>
 <script>fetch("/scan").then(r=>r.json()).then(l=>{document.getElementById("nets").innerHTML=l.map(s=>'<option value="'+s+'">').join("")});</script></body></html>)rawliteral";
 
 void handleSave() {
-  strlcpy(wifiSsid, server.arg("ssid").c_str(), sizeof(wifiSsid));
-  strlcpy(wifiPass, server.arg("pass").c_str(), sizeof(wifiPass));
-  strlcpy(espIp, server.arg("espip").c_str(), sizeof(espIp));
-  strlcpy(espGw, server.arg("espgw").c_str(), sizeof(espGw));
-  strlcpy(espSn, server.arg("espsn").c_str(), sizeof(espSn));
+  String ssid = server.arg("ssid");
+  ssid.trim();
+  String pass = server.arg("pass");
+  String ip = server.arg("espip");
+  String gw = server.arg("espgw");
+  String sn = server.arg("espsn");
+  ip.trim(); gw.trim(); sn.trim();
+  server.sendHeader("Cache-Control", "no-store");
+  if (!ssid.length()) {
+    Serial.println("[save] REFUS : SSID vide (formulaire reçu sans nom de réseau)");
+    server.send(400, "text/html",
+      "<html><body><p style='color:#ff5d5d'>ERREUR : le nom du réseau (SSID) est vide. "
+      "Rien n'a été enregistré. Retournez au portail et choisissez votre réseau dans "
+      "la liste.</p><p><a href='/'>Retour</a></p></body></html>");
+    return;
+  }
+  if (ip.length() && !(gw.length() && sn.length())) {
+    Serial.println("[save] REFUS : IP statique sans passerelle/masque");
+    server.send(400, "text/html",
+      "<html><body><p style='color:#ff5d5d'>ERREUR : IP statique demandée mais la "
+      "passerelle ou le masque manque. Rien n'a été enregistré. Remplissez les trois "
+      "champs, ou laissez-les tous vides (automatique, recommandé).</p>"
+      "<p><a href='/'>Retour</a></p></body></html>");
+    return;
+  }
+  strlcpy(wifiSsid, ssid.c_str(), sizeof(wifiSsid));
+  strlcpy(wifiPass, pass.c_str(), sizeof(wifiPass));
+  strlcpy(espIp, ip.c_str(), sizeof(espIp));
+  strlcpy(espGw, gw.c_str(), sizeof(espGw));
+  strlcpy(espSn, sn.c_str(), sizeof(espSn));
   strlcpy(adminPass, server.arg("apass").c_str(), sizeof(adminPass));
   bool saved = saveConfig() && verifyConfig();
-  Serial.printf("[save] ssid='%s' espip='%s' -> écriture NVS %s\n",
-                wifiSsid, espIp, saved ? "OK (vérifiée)" : "ÉCHOUÉE");
-  server.sendHeader("Cache-Control", "no-store");
+  Serial.printf("[save] ssid='%s' pass=%d caractères espip='%s' -> écriture NVS %s\n",
+                wifiSsid, (int)strlen(wifiPass), espIp, saved ? "OK (vérifiée)" : "ÉCHOUÉE");
   if (!saved) {
     server.send(500, "text/html",
       "<html><body><p style='color:#ff5d5d'>ERREUR : l'écriture en mémoire a échoué. "
@@ -256,13 +321,24 @@ void handleSave() {
     return;
   }
   server.send(200, "text/html",
-    "<html><body><p>Enregistré et vérifié (SSID « " + String(wifiSsid) +
-    " »). Redémarrage… Reconnectez-vous au WiFi de votre box.</p></body></html>");
+    "<html><body><p style='color:#3ecf7a'><b>Enregistré et vérifié</b> (SSID « " +
+    String(wifiSsid) + " »).</p>"
+    "<p>Le réseau « NAS-Power » va s'éteindre dans quelques secondes : c'est "
+    "<b>normal</b>, l'ESP32 rejoint votre box.</p>"
+    "<p>Ensuite, reconnectez votre téléphone au WiFi de la box et retrouvez "
+    "l'ESP32 sur <b>http://nas-power.local</b>. Si le portail « NAS-Power » "
+    "réapparaît dans ~30 s, c'est que la connexion a échoué : rouvrez la page, "
+    "elle affichera pourquoi (mot de passe erroné, réseau 5 GHz, etc.).</p>"
+    "</body></html>");
   delay(1500);
   ESP.restart();
 }
 
 void startPortal() {
+  // scanner AVANT de passer en mode AP : en WIFI_AP, un scan déconnecte les
+  // clients (c'était la cause du formulaire jamais envoyé) ; ici on est
+  // encore en STA (ou au premier boot), donc sans risque
+  if (!cachedCount) doScan();
   // couper proprement la tentative STA : un scan/connect en cours empêche
   // les beacons de l'AP d'être émis (le SSID n'apparaît jamais sinon)
   WiFi.disconnect(true, true);
@@ -291,17 +367,17 @@ void startPortal() {
     server.send(200, "text/html", html);
   });
   server.on("/scan", HTTP_GET, []() {
-    int n = WiFi.scanNetworks();
+    // servi depuis le cache rempli au démarrage du portail : réponse
+    // instantanée, aucun balayage radio qui ferait tomber la connexion
     String json = "[";
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < cachedCount; i++) {
       if (i) json += ",";
-      String s = WiFi.SSID(i);
+      String s = cachedNetworks[i];
       s.replace("\\", "'");
       s.replace("\"", "'");
       json += "\"" + s + "\"";
     }
     json += "]";
-    WiFi.scanDelete();
     server.sendHeader("Cache-Control", "no-store");
     server.send(200, "application/json", json);
   });
@@ -475,7 +551,7 @@ void registerRoutes() {
     String h = jsonArg(body, "hour"), m = jsonArg(body, "minute");
     if (h.length()) wakeHour = h.toInt();
     if (m.length()) wakeMin = m.toInt();
-    saveConfig();
+    if (!saveConfig()) Serial.println("[wake] ERREUR : écriture NVS impossible");
     Serial.printf("[wake] programmation : %s %02d:%02d\n", wakeEnabled ? "ON" : "OFF", wakeHour, wakeMin);
     server.send(200, "application/json", "{\"ok\":true}");
   });
@@ -494,7 +570,7 @@ void registerRoutes() {
     if (newtok.length()) { strlcpy(pcToken, newtok.c_str(), sizeof(pcToken)); changed = true; }
     if (apass.length()) { strlcpy(adminPass, apass.c_str(), sizeof(adminPass)); changed = true; }
     if (changed) {
-      saveConfig();
+      if (!saveConfig()) Serial.println("[provision] ERREUR : écriture NVS impossible");
       Serial.printf("[provision] config recue du PC : url=%s (jeton et mot de passe admin mis a jour)\n", pcUrl);
     }
     server.send(200, "application/json", "{\"ok\":true}");
@@ -538,10 +614,25 @@ void setup() {
   digitalWrite(LED_PIN, LOW);
 
   if (WiFi.status() != WL_CONNECTED) {
-    portalNote = String("Connexion à « ") + wifiSsid +
-                 " » échouée (SSID ou mot de passe ?). Les valeurs enregistrées "
-                 "sont réaffichées ci-dessous — corrigez et enregistrez.";
-    Serial.println("[wifi] connexion échouée -> portail");
+    Serial.printf("[wifi] connexion échouée (statut %d) -> diagnostic\n", WiFi.status());
+    doScan();   // on est encore en STA : scan sans risque pour personne
+    bool seen = ssidInCache(wifiSsid);
+    Serial.printf("[wifi] SSID enregistré '%s' %s du scan\n",
+                  wifiSsid, seen ? "VISIBLE" : "ABSENT");
+    if (seen) {
+      portalNote = String("Connexion à « ") + wifiSsid +
+                   " » refusée : le réseau est pourtant bien détecté. Le mot de "
+                   "passe est donc probablement erroné, ou la box est en "
+                   "WPA3 seul / WEP (non supporté). Vérifiez le mot de passe "
+                   "ci-dessous, puis enregistrez.";
+    } else {
+      portalNote = String("Connexion à « ") + wifiSsid +
+                   " » échouée et réseau INVISIBLE depuis l'ESP32 : hors de "
+                   "portée, ou réseau 5 GHz seul (l'ESP32 ne voit que le "
+                   "2,4 GHz). Rapprochez la tour de la box ou activez le "
+                   "2,4 GHz, puis enregistrez.";
+    }
+    Serial.println("[wifi] -> portail");
     startPortal();
     return;   // le portail tourne seul jusqu'à reconfiguration
   }
