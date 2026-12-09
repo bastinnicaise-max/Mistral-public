@@ -1,5 +1,7 @@
 import os
+import pty
 import signal
+import threading
 import time
 
 from flask import Blueprint, abort, jsonify, request
@@ -237,3 +239,150 @@ def power():
         ok = powerctl._esp_request("/api/ping")
         return jsonify({"ok": ok})
     abort(400)
+
+
+# --- test complet (communication + redémarrage réel via le relais) ---------
+
+@bp.route("/selftest", methods=["POST"])
+def selftest():
+    admin = _need_admin()
+    dup = db.q1("SELECT id FROM tasks WHERE kind='selftest' AND status IN ('pending','running')")
+    if dup:
+        return jsonify({"ok": True, "task_id": dup["id"],
+                        "note": "un test complet est déjà en file/en cours"})
+    task_id = taskrunner.create_task(admin, "selftest", {}, "test complet", priority=100)
+    db.log_activity(admin["id"], "selftest", "tâche #%d" % task_id)
+    return jsonify({"ok": True, "task_id": task_id})
+
+
+# --- terminal interactif (PTY réel, admin uniquement) ----------------------
+
+TERM_IDLE_MAX = 15 * 60
+TERM_MAX = 2
+TERM_BUF_MAX = 200 * 1024
+
+_terminals = {}
+_term_lock = threading.Lock()
+_term_next = [1]
+
+
+class _Term:
+    def __init__(self):
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            os.environ["TERM"] = "xterm-256color"
+            try:
+                os.execvp("bash", ["bash", "--norc", "-i"])
+            except Exception:
+                os._exit(1)
+        self.buf = bytearray()
+        self.lock = threading.Lock()
+        self.last = time.time()
+        self.alive = True
+        threading.Thread(target=self._reader, daemon=True).start()
+
+    def _reader(self):
+        try:
+            while self.alive:
+                data = os.read(self.fd, 4096)
+                if not data:
+                    break
+                with self.lock:
+                    self.buf.extend(data)
+                    if len(self.buf) > TERM_BUF_MAX:
+                        del self.buf[:len(self.buf) - TERM_BUF_MAX]
+                    self.last = time.time()
+        except OSError:
+            pass
+        self.alive = False
+
+    def read(self, offset):
+        with self.lock:
+            data = bytes(self.buf[offset:])
+            return offset + len(data), data
+
+    def write(self, data):
+        try:
+            os.write(self.fd, data.encode("utf-8", "replace"))
+            with self.lock:
+                self.last = time.time()
+            return True
+        except OSError:
+            self.alive = False
+            return False
+
+    def close(self):
+        self.alive = False
+        try:
+            os.kill(self.pid, signal.SIGHUP)
+        except (OSError, ProcessLookupError):
+            pass
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass
+
+
+def _term_reap():
+    now = time.time()
+    for k in [k for k, t in _terminals.items()
+              if not t.alive or now - t.last > TERM_IDLE_MAX]:
+        _terminals.pop(k).close()
+
+
+@bp.route("/terminal/open", methods=["POST"])
+def terminal_open():
+    _need_admin()
+    with _term_lock:
+        _term_reap()
+        while len(_terminals) >= TERM_MAX:
+            oldest = min(_terminals, key=lambda k: _terminals[k].last)
+            _terminals.pop(oldest).close()
+        try:
+            term = _Term()
+        except (OSError, ImportError):
+            abort(500)
+        tid = _term_next[0]
+        _term_next[0] += 1
+        _terminals[tid] = term
+    return jsonify({"ok": True, "id": tid, "offset": 0, "data": ""})
+
+
+@bp.route("/terminal/read")
+def terminal_read():
+    _need_admin()
+    tid = request.args.get("id", 0, type=int)
+    offset = request.args.get("offset", 0, type=int)
+    with _term_lock:
+        _term_reap()
+        term = _terminals.get(tid)
+    if term is None:
+        return jsonify({"ok": False, "alive": False, "data": "", "offset": offset})
+    new_off, data = term.read(offset)
+    return jsonify({"ok": True, "alive": term.alive,
+                    "data": data.decode("utf-8", "replace"), "offset": new_off})
+
+
+@bp.route("/terminal/write", methods=["POST"])
+def terminal_write():
+    _need_admin()
+    body = request.json or {}
+    tid = int(body.get("id", 0))
+    data = str(body.get("data", ""))
+    with _term_lock:
+        _term_reap()
+        term = _terminals.get(tid)
+    if term is None:
+        return jsonify({"ok": False, "alive": False})
+    return jsonify({"ok": term.write(data), "alive": term.alive})
+
+
+@bp.route("/terminal/close", methods=["POST"])
+def terminal_close():
+    _need_admin()
+    tid = int((request.json or {}).get("id", 0))
+    with _term_lock:
+        term = _terminals.pop(tid, None)
+    if term:
+        term.close()
+    return jsonify({"ok": True})

@@ -125,6 +125,13 @@ de la box ni de choisir une IP libre.
 3. Dans **Admin → Alimentation**, testez `📡 Tester l'ESP32`.
 4. **Admin → Tâches** : envoyez un fichier, demandez une conversion, observez la
    progression.
+5. **Terminal admin** : `💻 Ouvrir le terminal` donne un vrai bash sur la tour
+   (un `sudo` y demande le mot de passe normalement). Le bouton `🧩 Mettre à
+   jour le système` y lance `sudo apt-get update && sudo apt-get upgrade -y`.
+6. **🧪 Test complet** : vérifie communication ESP32, ffmpeg, disque, base,
+   puis **redémarre réellement le NAS via le relais** (~2 min
+   d'indisponibilité). Il attend que la file de tâches soit vide avant de
+   redémarrer ; les tâches en cours ne sont jamais tuées.
 
 ## Comportements automatiques
 

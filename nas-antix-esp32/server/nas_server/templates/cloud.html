@@ -34,7 +34,6 @@
       <input type="file" id="fileInput" multiple class="hidden">
     </div>
     <div id="breadcrumb" class="crumbs"></div>
-    <div id="progressArea" class="hidden"></div>
     <details id="suggBox" class="suggbox">
       <summary>💡 Suggestions pour libérer de l'espace <button id="btnSuggRefresh" onclick="event.preventDefault(); loadSuggestions(true)">Analyser</button></summary>
       <div id="suggList"><span class="muted">Cliquez sur « Analyser ».</span></div>
@@ -150,6 +149,12 @@
 
 <!-- NOTIFICATIONS TOAST -->
 <div id="toasts"></div>
+
+<!-- DOCK D'IMPORTATION (bas à droite) -->
+<div id="uploadDock" class="hidden">
+  <div class="uphead"><span>Importations</span><button id="upClose" title="Masquer">✕</button></div>
+  <div id="upRows"></div>
+</div>
 
 <div class="modal hidden" id="promptModal">
   <div class="modal-card">

@@ -126,6 +126,46 @@ async function loadActivity() {
      <td>${a.action}</td><td class="muted">${a.detail || ""}</td></tr>`).join("");
 }
 
+let termId = null, termOffset = 0, termTimer = null;
+
+async function termOpen() {
+  const d = await api("/api/admin/terminal/open", { method: "POST" });
+  termId = d.id; termOffset = 0;
+  const pre = $("#termOut");
+  pre.textContent = ""; pre.classList.remove("hidden");
+  $("#termIn").classList.remove("hidden");
+  $("#termIn").focus();
+  $("#btnTermOpen").textContent = "✖ Fermer le terminal";
+  termTimer = setInterval(termPoll, 700);
+}
+async function termPoll() {
+  if (termId === null) return;
+  try {
+    const d = await api("/api/admin/terminal/read?id=" + termId + "&offset=" + termOffset);
+    if (d.data) {
+      const pre = $("#termOut");
+      pre.textContent += d.data;
+      pre.scrollTop = pre.scrollHeight;
+    }
+    termOffset = d.offset;
+    if (!d.alive) { termStop(); toast("Terminal fermé.", "info"); }
+  } catch (e) { termStop(); }
+}
+function termStop() {
+  if (termTimer) { clearInterval(termTimer); termTimer = null; }
+  const id = termId;
+  termId = null;
+  if (id !== null) api("/api/admin/terminal/close", { method: "POST", json: { id } }).catch(() => {});
+  $("#btnTermOpen").textContent = "💻 Ouvrir le terminal";
+}
+function termSend() {
+  const input = $("#termIn");
+  const line = input.value;
+  input.value = "";
+  if (termId === null) return;
+  api("/api/admin/terminal/write", { method: "POST", json: { id: termId, data: line + "\n" } }).catch(() => {});
+}
+
 async function powerAction(action, msg) {
   const d = await api("/api/admin/power", { method: "POST", json: { action } });
   $("#adminPowerMsg").textContent = msg || d.note || (d.ok ? "OK" : "Échec (ESP32 injoignable ?)");
@@ -187,6 +227,27 @@ document.addEventListener("DOMContentLoaded", () => {
     toast("Mise à jour lancée (tâche #" + d.task_id + ") — elle passe devant toute la file.", "success");
     loadSettings();
   });
+  on("#btnSelftest", "onclick", async () => {
+    if (!confirm("Le test complet vérifie la communication ESP32 puis REDÉMARRE réellement le NAS via le relais (~2 min d'indisponibilité). Les tâches en cours attendent la fin du redémarrage. Continuer ?")) return;
+    try {
+      const d = await api("/api/admin/selftest", { method: "POST" });
+      toast("Test complet lancé (tâche #" + d.task_id + ") — il attend que la file soit vide avant de redémarrer.", "success", 10000);
+      loadAdminTasks();
+    } catch (e) { /* toast déjà affiché */ }
+  });
+  on("#btnTermOpen", "onclick", async () => {
+    if (termId !== null) { termStop(); return; }
+    try { await termOpen(); } catch (e) { /* toast déjà affiché */ }
+  });
+  on("#btnAptUpdate", "onclick", async () => {
+    if (!confirm("Lancer « apt update + upgrade » dans le terminal ? Le sudo demandera le mot de passe admin.")) return;
+    try {
+      if (termId === null) await termOpen();
+      $("#termIn").value = "sudo apt-get update && sudo apt-get upgrade -y";
+      termSend();
+    } catch (e) { /* toast déjà affiché */ }
+  });
+  on("#termIn", "onkeydown", (e) => { if (e.key === "Enter") termSend(); });
   on("#btnPauseTasks", "onclick", async () => {
     await api("/api/admin/tasks_pause", { method: "POST", json: { paused: true } });
     toast("Tâches en pause", "success"); loadAdminTasks();

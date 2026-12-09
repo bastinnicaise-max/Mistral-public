@@ -85,6 +85,48 @@ IDLE ── impulsion 600 ms ──► WAIT (10 min)  ── PC up ──► PC_
               └──────────── réessai ◄── MAINTIEN 6 s ──► ERREUR affichée
 ```
 
+## Redémarrage commandé par le serveur (`POST /api/boot_delay`)
+
+La tâche admin **« test complet »** (et tout futur redémarrage commandé) suit ce
+protocole pour ne jamais couper le serveur avant d'avoir organisé son propre
+retour :
+
+1. Le serveur vérifie que la file de tâches est vide (les tâches en cours
+   terminent d'abord ; les nouvelles sont bloquées par le drapeau
+   `reboot_pending`).
+2. Le serveur arme l'ESP32 : `POST /api/boot_delay` avec en-têtes habituels et
+   JSON `{"delay": secondes}` (5 à 3600). L'ESP32 répond `"ok":true`.
+3. Le serveur s'éteint proprement (systemd/poweroff) — **sans jamais appuyer
+   sur le relais lui-même**.
+4. Après `delay` secondes, l'ESP32 constate que le PC est éteint et fait une
+   impulsion de 600 ms sur le relais : le PC redémarre.
+5. Le serveur, au démarrage, voit la tâche selftest en phase « reboot », refait
+   ses vérifications (communication ESP32, ffmpeg, disque, base) et conclut la
+   tâche. Si l'ESP32 n'a jamais rallumé le PC, la tâche est marquée échouée au
+   prochain démarrage manuel.
+
+L'impulsion n'est déclenchée que si le PC est détecté éteint (jamais quand il
+est allumé) et l'armement expire tout seul après 2 min si le PC était encore
+allumé.
+
+## Tâche prioritaire « selftest » (test complet)
+
+`POST /api/admin/selftest` crée une tâche `kind="selftest"`, priorité 100 :
+elle passe devant toute la file (comme « update ») et hors fenêtre horaire.
+Déroulé : vérifications locales (ffmpeg, yt-dlp, disque, base, corbeille) →
+communication ESP32 (ping + provisionnement de secours si besoin) → attente
+file vide → armement `/api/boot_delay` (45 s) → extinction propre →
+redémarrage par le relais → vérifications post-reboot → tâche terminée.
+Annulable à tout moment depuis le tableau de bord.
+
+## Terminal admin (PTY)
+
+Endpoints (admin uniquement) : `POST /api/admin/terminal/open`,
+`GET /api/admin/terminal/read?id=&offset=`, `POST /api/admin/terminal/write`
+(`{"id", "data"}`), `POST /api/admin/terminal/close`. Bash réel via PTY :
+un `sudo` y demande le mot de passe normalement. 2 sessions max, purge après
+15 min d'inactivité.
+
 ## Sécurité
 
 - Le maintien 6 s (arrêt forcé) n'est déclenché que par :

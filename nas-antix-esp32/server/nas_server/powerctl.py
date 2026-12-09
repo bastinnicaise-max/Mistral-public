@@ -51,6 +51,22 @@ def _resolve_esp(base):
     return base
 
 
+def esp_healthy():
+    """True si l'ESP32 répond au ping avec le bon jeton (contrôle de santé
+    léger, utilisé par la boucle de réparation automatique)."""
+    import urllib.request
+    base = _resolve_esp(esp32_url()) or MDNS_DEFAULT
+    req = urllib.request.Request(base + "/api/ping",
+                                 headers={"X-ESP-Token": esp32_token()})
+    try:
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            return resp.status == 200
+    except urllib.error.HTTPError:
+        return False   # 403 : jeton refusé -> réparation nécessaire
+    except (urllib.error.URLError, OSError):
+        return False
+
+
 def server_url():
     """URL du serveur NAS vue depuis le réseau local."""
     import socket
