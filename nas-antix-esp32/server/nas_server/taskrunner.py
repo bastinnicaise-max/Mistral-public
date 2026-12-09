@@ -32,6 +32,15 @@ DL_SELECTORS = {
     "audio": "ba/b",
 }
 
+# Mise à jour yt-dlp : commandes essayées dans l'ordre (sudoers NOPASSWD pour
+# les deux premières ; sans sudo en dernier recours, ex. environnement de test).
+YTDLP_UPDATE_CMDS = [
+    ["sudo", "-n", "/usr/bin/apt-get", "install", "-y", "--only-upgrade", "yt-dlp"],
+    ["sudo", "-n", "/usr/bin/apt-get", "install", "-y", "yt-dlp"],
+    ["sudo", "-n", "/usr/bin/python3", "-m", "pip", "install", "--upgrade", "yt-dlp"],
+    ["python3", "-m", "pip", "install", "--upgrade", "--user", "yt-dlp"],
+]
+
 AUDIO_DEFAULTS = {
     "mp3": ("libmp3lame", ".mp3"),
     "wav": ("pcm_s16le", ".wav"),
@@ -322,6 +331,8 @@ def target_extension(task):
 
 def pause_all():
     for t in db.q("SELECT * FROM tasks WHERE status='running'"):
+        if t["kind"] == "update":
+            continue  # la mise à jour des modules est prioritaire, on ne la suspend pas
         if not t["pid"] or t["pid"] <= 1:
             db.ex("UPDATE tasks SET status='pending', pid=0 WHERE id=?", (t["id"],))
             continue
@@ -374,6 +385,9 @@ def recover_after_boot():
             _rm(dst + ".part")
             db.ex("UPDATE tasks SET status='pending', pid=0, progress=0, "
                   "message='Reprise : création du zip depuis le début' WHERE id=?", (t["id"],))
+            continue
+        if t["kind"] == "update":
+            db.ex("UPDATE tasks SET status='pending', pid=0, message='' WHERE id=?", (t["id"],))
             continue
         resumable = (t["kind"] in ("convert", "compress", "cut")
                      and p.get("media_kind") == "video" and dur > 0
@@ -492,6 +506,13 @@ def queue_view(user_id=None):
     for t in rows:
         p = t["params"] if isinstance(t["params"], dict) else json.loads(t["params"])
         is_dl = t["kind"] == "download"
+        if t["status"] == "pending" and t["message"] == "Libérez de l'espace pour continuer":
+            # hors file : n'occupe pas de position et n'alourdit pas les ETA
+            if user_id is None or t["user_id"] == user_id:
+                out.append({"id": t["id"], "position": None, "kind": t["kind"],
+                            "eta_seconds": None, "eta_wall_ts": None,
+                            "out_of_queue": True})
+            continue
         if t["status"] == "running":
             pos = 1
             if is_dl:
@@ -519,7 +540,7 @@ def queue_view(user_id=None):
         wall_ts = int(project_wall_ts(own)) if own is not None else None
         out.append({"id": t["id"], "position": pos, "kind": t["kind"],
                     "eta_seconds": int(own) if own is not None else None,
-                    "eta_wall_ts": wall_ts})
+                    "eta_wall_ts": wall_ts, "out_of_queue": False})
     return out
 
 
@@ -537,9 +558,18 @@ def worker_loop():
 
 
 def _task_gate(task):
-    """None si la tâche peut démarrer, sinon la raison (affichée à l'utilisateur)."""
+    """None si la tâche peut démarrer, sinon la raison (affichée à l'utilisateur).
+    - Quota utilisateur dépassé -> la tâche SORT de la file (hors file) : les
+      suivantes continuent normalement.
+    - Disque physique presque plein -> TOUTES les tâches attendent (même celles
+      qui remplacent l'original, car le staging écrit un fichier complet).
+    """
     kind = task["kind"]
+    if kind == "update":
+        return None
     p = task["params"] if isinstance(task["params"], dict) else json.loads(task["params"])
+    if disk_free_bytes() < disk_margin():
+        return "Disque presque plein : tâche en attente"
     adds_size = (kind in ("download", "zip", "document")
                  or (kind in ("convert", "compress", "cut") and not p.get("replace_original")))
     if adds_size:
@@ -566,11 +596,19 @@ def _task_gate(task):
 
 def _worker_tick():
     paused_flag = app_settings.get("tasks_paused") == "1"
-    if paused_flag or not in_window():
+    if paused_flag:
         pause_all()
         return
+    if not in_window():
+        pause_all()
+        # la mise à jour des modules est prioritaire : elle passe même hors fenêtre
+        upd = db.q1("SELECT * FROM tasks WHERE status='pending' AND kind='update' ORDER BY "
+                    "priority DESC, id LIMIT 1")
+        if upd:
+            _start_update(upd)
+        return
     resume_all()
-    pend = db.q("SELECT * FROM tasks WHERE status='pending' ORDER BY id")
+    pend = db.q("SELECT * FROM tasks WHERE status='pending' ORDER BY priority DESC, id")
     for task in pend:
         reason = _task_gate(task)
         if reason and task["message"] != reason:
@@ -599,6 +637,9 @@ def _worker_tick():
             return
         if task["kind"] == "zip":
             _start_zip(task)
+            return
+        if task["kind"] == "update":
+            _start_update(task)
             return
         if not FFMPEG:
             db.ex("UPDATE tasks SET status='failed', message='ffmpeg absent', finished=? WHERE id=?",
@@ -867,6 +908,69 @@ def _wait_zip(task_id, files, partial, dst, total):
     db.ex("UPDATE tasks SET status='done', progress=100, message=?, finished=? WHERE id=?",
           (msg, int(time.time()), task_id))
     db.notify(task["user_id"], msg, kind="success")
+
+
+# --- mise à jour des modules (tâche prioritaire admin) ---------------------
+
+def _ytdlp_version():
+    exe = shutil.which("yt-dlp")
+    if not exe:
+        return None
+    try:
+        r = subprocess.run([exe, "--version"], capture_output=True, timeout=30)
+        v = r.stdout.decode("utf-8", "replace").strip()
+        return v or None
+    except Exception:
+        return None
+
+
+def _start_update(task):
+    before = _ytdlp_version()
+    db.ex("UPDATE tasks SET status='running', pid=-1, started=?, progress=10, "
+          "message='Mise à jour de yt-dlp en cours…' WHERE id=?",
+          (int(time.time()), task["id"]))
+    os.makedirs(paths.logs_dir(), exist_ok=True)
+    log_f = open(os.path.join(paths.logs_dir(), "task_%d.log" % task["id"]), "wb")
+    log_f.write(("version avant : %s\n" % (before or "absent")).encode())
+    rc = -1
+    used_cmd = None
+    for cmd in YTDLP_UPDATE_CMDS:
+        log_f.write(("> %s\n" % " ".join(cmd)).encode())
+        log_f.flush()
+        try:
+            r = subprocess.run(cmd, stdout=log_f, stderr=log_f, timeout=1800)
+            rc = r.returncode
+        except Exception as exc:
+            log_f.write(("erreur : %s\n" % exc).encode())
+            rc = -1
+        if rc == 0:
+            used_cmd = cmd
+            break
+    after = _ytdlp_version()
+    init_tools()
+    log_f.write(("version après : %s\n" % (after or "absent")).encode())
+    log_f.close()
+    now = int(time.time())
+    task2 = db.q1("SELECT status FROM tasks WHERE id=?", (task["id"],))
+    if not task2 or task2["status"] not in ("running", "paused"):
+        return  # annulée
+    if after is None:
+        db.ex("UPDATE tasks SET status='failed', progress=0, message='yt-dlp introuvable "
+              "après mise à jour', finished=? WHERE id=?", (now, task["id"]))
+        db.notify(task["user_id"], "Mise à jour yt-dlp échouée (voir le journal de la "
+                  "tâche #%d)." % task["id"], kind="error")
+        return
+    if before and after == before and rc != 0:
+        db.ex("UPDATE tasks SET status='failed', progress=0, message='aucune commande de "
+              "mise à jour disponible (sudoers ?)', finished=? WHERE id=?", (now, task["id"]))
+        db.notify(task["user_id"], "Mise à jour yt-dlp impossible : aucune commande "
+                  "autorisée n'a fonctionné. Relancez l'installateur pour mettre à jour "
+                  "le fichier sudoers.", kind="error")
+        return
+    msg = "yt-dlp %s -> %s" % (before or "absent", after)
+    db.ex("UPDATE tasks SET status='done', progress=100, message=?, finished=? WHERE id=?",
+          (msg, now, task["id"]))
+    db.notify(task["user_id"], "Mise à jour terminée : %s" % msg, kind="success")
 
 
 # --- maintenance : purge automatique de la corbeille -----------------------
@@ -1155,10 +1259,11 @@ def _human(n):
     return "%.1f To" % n
 
 
-def create_task(user, kind, params, src_abs):
+def create_task(user, kind, params, src_abs, priority=0):
     task_id = db.ex(
-        "INSERT INTO tasks(user_id,kind,params,status,src,created) VALUES(?,?,?,?,?,?)",
-        (user["id"], kind, json.dumps(params), "pending", src_abs, int(time.time())),
+        "INSERT INTO tasks(user_id,kind,params,status,src,created,priority) "
+        "VALUES(?,?,?,?,?,?,?)",
+        (user["id"], kind, json.dumps(params), "pending", src_abs, int(time.time()), priority),
     ).lastrowid
     db.log_activity(user["id"], "task_create", "#%d %s %s" % (task_id, kind, src_abs))
     return task_id

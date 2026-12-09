@@ -449,15 +449,18 @@ async function loadTasks() {
     const active = ["pending", "running", "paused"].includes(t.status);
     const pct = t.status === "running" ? `<div class="progressline"><div style="width:${t.progress}%"></div></div> ${t.progress.toFixed(0)}%`
       : (t.status === "done" ? "100%" : "—");
-    const pos = t.position ? (t.position === 1 ? "▶️ en cours" : `${t.position}ᵉ`) : "—";
+    const pos = t.out_of_queue ? "🚫 hors file" :
+      (t.position ? (t.position === 1 ? "▶️ en cours" : `${t.position}ᵉ`) : "—");
     const blocked = t.blocked && t.status === "pending";
     const eta = blocked ? "—" : (t.status === "running" || t.status === "pending") ? fmtEta(t.eta_seconds) : "—";
     const wall = blocked ? "—" :
       (t.status === "pending" && t.eta_wall_ts) ? "≈ " + new Date(t.eta_wall_ts * 1000).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) :
       (t.status === "running" && t.eta_wall_ts) ? "≈ " + new Date(t.eta_wall_ts * 1000).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) : "—";
     const kindLabel = { download: "⬇️ téléchargement", zip: "🗜️ zip", document: "📄 document",
-      convert: "🔄 conversion", compress: "🗜️ compression", cut: "✂️ découpe" }[t.kind] || t.kind;
-    const name = t.kind === "download" ? (t.params?.url || t.src) : t.src.split("/").pop();
+      convert: "🔄 conversion", compress: "🗜️ compression", cut: "✂️ découpe",
+      update: "⬆️ mise à jour" }[t.kind] || t.kind;
+    const name = t.kind === "download" ? (t.params?.url || t.src) :
+      t.kind === "update" ? (t.params?.module || "yt-dlp") : t.src.split("/").pop();
     tr.innerHTML = `<td>${t.id}</td><td title="${t.src}">${name}</td>
       <td>${kindLabel}</td>
       <td><span class="st st-${t.status}">${stLabel(t.status)}</span></td>

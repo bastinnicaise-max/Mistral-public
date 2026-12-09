@@ -93,6 +93,10 @@ async function loadSettings() {
   f.weather_lat.value = s.weather_lat || "";
   f.weather_lon.value = s.weather_lon || "";
   f.weather_city.value = s.weather_city || "";
+  $("#ytdlpVersion").textContent = s.ytdlp_version ? `(v${s.ytdlp_version})` : "(absent)";
+  const b = $("#btnUpdateYtdlp");
+  b.disabled = !!s.update_running;
+  b.title = s.update_running ? "Mise à jour déjà en file/en cours" : "Tâche prioritaire : passe devant toute la file";
   if (s.disk_free) {
     $("#diskInfo").textContent =
       `Disque : ${fmtSize(s.disk_free.total_bytes - s.disk_free.free_bytes)} utilisés sur ` +
@@ -160,6 +164,12 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#pwWakeSet").onclick = () => powerAction("wake_schedule", "Réveil programmé à 7h00");
   $("#pwWakeClear").onclick = () => powerAction("wake_clear", "Réveil annulé");
   $("#pwPing").onclick = () => powerAction("esp_ping", "ESP32 joignable ✓");
+  $("#btnUpdateYtdlp").onclick = async () => {
+    if (!confirm("Lancer la mise à jour de yt-dlp maintenant (tâche prioritaire) ?")) return;
+    const d = await api("/api/admin/update_ytdlp", { method: "POST" });
+    toast("Mise à jour lancée (tâche #" + d.task_id + ") — elle passe devant toute la file.", "success");
+    loadSettings();
+  };
   $("#btnPauseTasks").onclick = async () => {
     await api("/api/admin/tasks_pause", { method: "POST", json: { paused: true } });
     toast("Tâches en pause", "success"); loadAdminTasks();

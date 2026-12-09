@@ -70,7 +70,10 @@ def _do_poweroff(reason):
 
 def shutdown_for_night(reason="fin de fenetre de travail"):
     """Schedule 7h wake if tasks are waiting, then power off."""
-    pending = db.q1("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('pending','paused')")
+    pending = db.q1(
+        "SELECT COUNT(*) AS n FROM tasks WHERE (status='paused' OR "
+        "(status='pending' AND message != 'Libérez de l''espace pour continuer'))"
+    )
     if pending and pending["n"] > 0:
         schedule_wake(app_settings.get_int("window_start", 7), 0)
     _do_poweroff(reason)
@@ -94,8 +97,11 @@ def _tick():
     running = db.q1(
         "SELECT COUNT(*) AS n FROM tasks WHERE status='running'"
     )["n"]
+    # les tâches « hors file » (quota utilisateur dépassé) ne retiennent pas
+    # le PC allumé : elles attendent une action de l'utilisateur
     pending = db.q1(
-        "SELECT COUNT(*) AS n FROM tasks WHERE status='pending'"
+        "SELECT COUNT(*) AS n FROM tasks WHERE status='pending' "
+        "AND message != 'Libérez de l''espace pour continuer'"
     )["n"]
     paused = db.q1(
         "SELECT COUNT(*) AS n FROM tasks WHERE status='paused'"

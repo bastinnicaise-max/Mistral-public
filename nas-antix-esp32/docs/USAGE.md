@@ -105,13 +105,26 @@ destination (par défaut `Téléchargements`). Chaque lien devient une tâche :
 - Un téléchargement, un zip ou une conversion peut faire dépasser votre
   allocation : le fichier passe quand même et votre restant devient
   **négatif** (comme quand l'admin réduit le quota). Vous pouvez tout consulter
-  et supprimer ; les nouvelles opérations qui grossissent affichent
-  « Libérez de l'espace pour continuer » au lieu d'une ETA, et reprennent dès
-  que vous repassez au positif (par exemple après une compression qui
-  remplace un gros fichier). Toute tâche reste **annulable**.
+  et supprimer ; les nouvelles opérations qui grossissent **sortent de la
+  file** (badge « 🚫 hors file », message « Libérez de l'espace pour
+  continuer ») : elles n'occupent plus de position et les autres tâches
+  continuent normalement. Elles reprennent dès que vous repassez au positif
+  (par exemple après une compression qui remplace un gros fichier). Toute
+  tâche reste **annulable**.
 - Si c'est le **disque physique** qui est presque plein (marge réglable par
-  l'admin, 500 Mo par défaut), plus aucune opération qui grossit n'est lancée,
-  quel que soit le quota des comptes.
+  l'admin, 500 Mo par défaut), c'est différent : là, **toutes** les tâches
+  attendent (même celles qui remplacent l'original, car l'encodage écrit un
+  fichier temporaire complet), quel que soit le quota des comptes.
+
+## Mise à jour des modules (admin)
+
+Page Admin, carte ⚙️ Tâches : le bouton **« ⬆️ Mettre à jour yt-dlp »** lance
+une **tâche prioritaire** — elle passe devant toute la file (et s'exécute même
+hors fenêtre de travail), sans interrompre le téléchargement/encodage en cours
+plus longtemps que nécessaire. La version avant/après est affichée dans le
+message de la tâche et notifiée. Si le serveur tourne depuis avant cette
+version, relancez une fois l'installateur pour accorder le droit sudo de mise
+à jour (`sudo bash install_antix.sh`, sans risque).
 
 ## Suggestions pour libérer de l'espace
 

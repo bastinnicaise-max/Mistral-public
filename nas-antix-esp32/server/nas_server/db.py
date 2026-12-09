@@ -106,6 +106,7 @@ CREATE INDEX IF NOT EXISTS idx_links_user ON dl_links(user_id, status);
 
 _MIGRATIONS = [
     "ALTER TABLE trash_items ADD COLUMN trashed_at INTEGER DEFAULT 0",
+    "ALTER TABLE tasks ADD COLUMN priority INTEGER DEFAULT 0",
 ]
 
 

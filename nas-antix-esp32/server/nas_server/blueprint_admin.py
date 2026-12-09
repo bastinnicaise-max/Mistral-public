@@ -125,6 +125,10 @@ def get_settings():
     _need_admin()
     s = app_settings.all_admin()
     s["disk_free"] = _disk_free()
+    s["ytdlp_version"] = taskrunner._ytdlp_version()
+    s["update_running"] = db.q1(
+        "SELECT COUNT(*) AS n FROM tasks WHERE kind='update' "
+        "AND status IN ('pending','running')")["n"] > 0
     return jsonify(s)
 
 
@@ -158,6 +162,21 @@ def all_tasks():
     rows = db.q("SELECT t.*, u.username FROM tasks t JOIN users u ON u.id=t.user_id "
                 "ORDER BY t.id DESC LIMIT 200")
     return jsonify({"tasks": rows, "ffmpeg": bool(taskrunner.FFMPEG)})
+
+
+@bp.route("/update_ytdlp", methods=["POST"])
+def update_ytdlp():
+    """Lance la mise à jour de yt-dlp en tâche PRIORITAIRE (passe devant toute
+    la file, y compris hors fenêtre de travail)."""
+    admin = _need_admin()
+    dup = db.q1("SELECT id FROM tasks WHERE kind='update' AND status IN ('pending','running')")
+    if dup:
+        return jsonify({"ok": True, "task_id": dup["id"],
+                        "note": "une mise à jour est déjà en file/en cours"})
+    task_id = taskrunner.create_task(admin, "update", {"module": "yt-dlp"}, "yt-dlp",
+                                     priority=1)
+    db.log_activity(admin["id"], "update_ytdlp", "tâche #%d" % task_id)
+    return jsonify({"ok": True, "task_id": task_id})
 
 
 @bp.route("/tasks_pause", methods=["POST"])

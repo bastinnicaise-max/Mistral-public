@@ -1,3 +1,7 @@
 # /etc/sudoers.d/nas-poweroff
-# Permet au serveur NAS d'éteindre proprement le PC sans mot de passe.
+# Permet au serveur NAS d'éteindre proprement le PC sans mot de passe
+# et de mettre à jour yt-dlp (tâche prioritaire de l'admin).
 nas ALL=(ALL) NOPASSWD: /sbin/poweroff, /sbin/shutdown, /usr/sbin/poweroff, /usr/sbin/shutdown
+nas ALL=(ALL) NOPASSWD: /usr/bin/apt-get install -y --only-upgrade yt-dlp
+nas ALL=(ALL) NOPASSWD: /usr/bin/apt-get install -y yt-dlp
+nas ALL=(ALL) NOPASSWD: /usr/bin/python3 -m pip install --upgrade yt-dlp

@@ -774,10 +774,12 @@ def list_tasks():
             t["position"] = info["position"]
             t["eta_seconds"] = info["eta_seconds"]
             t["eta_wall_ts"] = info.get("eta_wall_ts")
+            t["out_of_queue"] = info.get("out_of_queue", False)
         else:
             t["position"] = None
             t["eta_seconds"] = None
             t["eta_wall_ts"] = None
+            t["out_of_queue"] = False
         t["blocked"] = t["message"] in taskrunner.GATE_MSGS
     return jsonify({"tasks": rows, "window": [app_settings.get_float("window_start", 7),
                                               app_settings.get_float("window_end", 18)],
