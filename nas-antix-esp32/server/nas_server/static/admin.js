@@ -133,9 +133,13 @@ async function powerAction(action, msg) {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  loadUsers(); loadSettings(); loadAdminTasks(); loadActivity();
+  // branchement défensif : si un élément manque (vieux cache HTML/JS mixte),
+  // les autres boutons continuent de fonctionner au lieu de tout casser
+  const on = (sel, ev, fn) => { const el = $(sel); if (el) el[ev] = fn; };
+  loadUsers().catch(() => {}); loadSettings().catch(() => {});
+  loadAdminTasks().catch(() => {}); loadActivity().catch(() => {});
 
-  $("#createUser").onsubmit = async (e) => {
+  on("#createUser", "onsubmit", async (e) => {
     e.preventDefault();
     const f = e.target;
     await api("/api/admin/users", { method: "POST", json: {
@@ -143,8 +147,8 @@ document.addEventListener("DOMContentLoaded", () => {
       quota_gb: +f.quota_gb.value, is_admin: f.is_admin.checked } });
     toast("Compte créé", "success");
     f.reset(); loadUsers();
-  };
-  $("#settingsForm").onsubmit = async (e) => {
+  });
+  on("#settingsForm", "onsubmit", async (e) => {
     e.preventDefault();
     const f = e.target;
     await api("/api/admin/settings", { method: "POST", json: {
@@ -156,8 +160,8 @@ document.addEventListener("DOMContentLoaded", () => {
       weather_lat: f.weather_lat.value.trim(), weather_lon: f.weather_lon.value.trim(),
       weather_city: f.weather_city.value.trim() } });
     toast("Réglages enregistrés", "success");
-  };
-  $("#btnEspSync").onclick = async () => {
+  });
+  on("#btnEspSync", "onclick", async () => {
     $("#espSyncMsg").textContent = "Synchronisation en cours…";
     try {
       const d = await api("/api/admin/power", { method: "POST", json: { action: "esp_sync" } });
@@ -167,29 +171,29 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (e) {
       $("#espSyncMsg").textContent = "Échec de la requête de synchronisation.";
     }
-  };
-  $("#pwShutdown").onclick = () => confirm("Éteindre le PC après les tâches actives ?") &&
-    powerAction("shutdown");
-  $("#pwShutdownNow").onclick = () => confirm("Éteindre IMMÉDIATEMENT le serveur ?") &&
-    powerAction("shutdown_now");
-  $("#pwForce").onclick = () => confirm("Arrêt forcé : l'ESP32 maintiendra le bouton 6 s. Continuer ?") &&
-    powerAction("force_off");
-  $("#pwWakeSet").onclick = () => powerAction("wake_schedule", "Réveil programmé à 7h00");
-  $("#pwWakeClear").onclick = () => powerAction("wake_clear", "Réveil annulé");
-  $("#pwPing").onclick = () => powerAction("esp_ping", "ESP32 joignable ✓");
-  $("#btnUpdateYtdlp").onclick = async () => {
+  });
+  on("#pwShutdown", "onclick", () => confirm("Éteindre le PC après les tâches actives ?") &&
+    powerAction("shutdown"));
+  on("#pwShutdownNow", "onclick", () => confirm("Éteindre IMMÉDIATEMENT le serveur ?") &&
+    powerAction("shutdown_now"));
+  on("#pwForce", "onclick", () => confirm("Arrêt forcé : l'ESP32 maintiendra le bouton 6 s. Continuer ?") &&
+    powerAction("force_off"));
+  on("#pwWakeSet", "onclick", () => powerAction("wake_schedule", "Réveil programmé à 7h00"));
+  on("#pwWakeClear", "onclick", () => powerAction("wake_clear", "Réveil annulé"));
+  on("#pwPing", "onclick", () => powerAction("esp_ping", "ESP32 joignable ✓"));
+  on("#btnUpdateYtdlp", "onclick", async () => {
     if (!confirm("Lancer la mise à jour de yt-dlp maintenant (tâche prioritaire) ?")) return;
     const d = await api("/api/admin/update_ytdlp", { method: "POST" });
     toast("Mise à jour lancée (tâche #" + d.task_id + ") — elle passe devant toute la file.", "success");
     loadSettings();
-  };
-  $("#btnPauseTasks").onclick = async () => {
+  });
+  on("#btnPauseTasks", "onclick", async () => {
     await api("/api/admin/tasks_pause", { method: "POST", json: { paused: true } });
     toast("Tâches en pause", "success"); loadAdminTasks();
-  };
-  $("#btnResumeTasks").onclick = async () => {
+  });
+  on("#btnResumeTasks", "onclick", async () => {
     await api("/api/admin/tasks_pause", { method: "POST", json: { paused: false } });
     toast("Tâches relancées", "success"); loadAdminTasks();
-  };
+  });
   setInterval(() => { loadAdminTasks(); }, 10000);
 });
