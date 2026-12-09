@@ -25,6 +25,10 @@ WebServer server(80);
 
 char wifiSsid[65], wifiPass[65], pcUrl[128], pcToken[65];
 char adminPass[65], espIp[16], espGw[16], espSn[16];
+// vrai drapeau « identifiants WiFi saisis via le portail » (persisté en NVS) :
+// on ne peut PAS se fier à ssid != DEFAULT_WIFI_SSID, car l'utilisateur peut
+// avoir mis son vrai réseau dans config.h
+bool wifiConfigured = false;
 
 enum PcState { PC_OFF, PC_ON, PC_BOOTING, PC_ERROR };
 PcState pcState = PC_OFF;
@@ -80,6 +84,7 @@ void loadConfig() {
   wakeEnabled = prefs.getBool("wakeEn", false);
   wakeHour = prefs.getInt("wakeH", DEFAULT_WAKE_HOUR);
   wakeMin = prefs.getInt("wakeM", DEFAULT_WAKE_MIN);
+  wifiConfigured = prefs.getBool("cfg", false);
   prefs.end();
   Serial.printf("[config] ssid='%s' espip='%s' admin pass=%d caractères\n",
                 wifiSsid, espIp, (int)strlen(adminPass));
@@ -101,6 +106,7 @@ bool saveConfig() {
   prefs.putBool("wakeEn", wakeEnabled);
   prefs.putInt("wakeH", wakeHour);
   prefs.putInt("wakeM", wakeMin);
+  prefs.putBool("cfg", wifiConfigured);
   prefs.end();
   return true;
 }
@@ -309,6 +315,7 @@ void handleSave() {
   strlcpy(espGw, gw.c_str(), sizeof(espGw));
   strlcpy(espSn, sn.c_str(), sizeof(espSn));
   strlcpy(adminPass, server.arg("apass").c_str(), sizeof(adminPass));
+  wifiConfigured = true;
   bool saved = saveConfig() && verifyConfig();
   Serial.printf("[save] ssid='%s' pass=%d caractères espip='%s' -> écriture NVS %s\n",
                 wifiSsid, (int)strlen(wifiPass), espIp, saved ? "OK (vérifiée)" : "ÉCHOUÉE");
@@ -382,6 +389,7 @@ void startPortal() {
     server.send(200, "application/json", json);
   });
   server.on("/save", HTTP_POST, handleSave);
+  server.on("/favicon.ico", HTTP_GET, []() { server.send(204, "text/plain", ""); });
   server.begin();
 }
 
@@ -522,6 +530,7 @@ void registerRoutes() {
     html.replace("%PCURL%", pcUrl);
     server.send(200, "text/html", html);
   });
+  server.on("/favicon.ico", HTTP_GET, []() { server.send(204, "text/plain", ""); });
   server.on("/api/status", HTTP_GET, handleStatus);
   server.on("/api/boot", HTTP_POST, []() {
     if (pcState == PC_ON) { server.send(200, "application/json", "{\"ok\":true,\"note\":\"deja allume\"}"); return; }
@@ -588,7 +597,7 @@ void setup() {
 
   loadConfig();
 
-  if (String(wifiSsid) == DEFAULT_WIFI_SSID) {
+  if (!wifiConfigured || !strlen(wifiSsid)) {
     // jamais configuré : portail immédiat, sans attendre une connexion vouée
     // à l'échec avec les identifiants d'usine
     Serial.println("[wifi] aucun identifiant configuré -> portail de configuration");

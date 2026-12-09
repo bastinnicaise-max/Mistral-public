@@ -2,12 +2,13 @@
 
 // ============================================================
 // Configuration du contrôleur d'alimentation NAS (ESP32-S3)
-// Modifier les valeurs ci-dessous AVANT de compiler.
-// (Le portail de configuration permet aussi de tout changer
-//  sans recompiler : il écrase ces valeurs dans la NVS.)
+// NORMALEMENT, RIEN À MODIFIER ICI : le portail de configuration
+// (« NAS-Power ») enregistre le vrai WiFi et le vrai mot de passe
+// admin dans la mémoire de l'ESP32, sans recompiler.
+// Ces valeurs ne sont que des valeurs d'usine.
 // ============================================================
 
-// --- WiFi ---
+// --- WiFi (valeurs d'usine, écrasées par le portail) ---
 #define DEFAULT_WIFI_SSID   "MonReseau"
 #define DEFAULT_WIFI_PASS   "MotDePasseWiFi"
 
