@@ -36,6 +36,7 @@ uint32_t lastWakeCheck = 0;
 int lastTriggerDay = -1;
 
 bool portalMode = false;
+String portalNote;
 bool wakeEnabled = false;
 int wakeHour = DEFAULT_WAKE_HOUR, wakeMin = DEFAULT_WAKE_MIN;
 
@@ -55,7 +56,10 @@ void pressPower(uint32_t ms) {
 // ---------------- configuration (NVS) ----------------
 
 void loadConfig() {
-  prefs.begin("nas", true);
+  if (!prefs.begin("nas", true)) {
+    Serial.println("[config] NVS illisible (premier boot ?) -> valeurs d'usine");
+    return;
+  }
   strlcpy(wifiSsid, prefs.getString("ssid", DEFAULT_WIFI_SSID).c_str(), sizeof(wifiSsid));
   strlcpy(wifiPass, prefs.getString("pass", DEFAULT_WIFI_PASS).c_str(), sizeof(wifiPass));
   strlcpy(pcUrl, prefs.getString("pcurl", DEFAULT_PC_URL).c_str(), sizeof(pcUrl));
@@ -68,10 +72,15 @@ void loadConfig() {
   wakeHour = prefs.getInt("wakeH", DEFAULT_WAKE_HOUR);
   wakeMin = prefs.getInt("wakeM", DEFAULT_WAKE_MIN);
   prefs.end();
+  Serial.printf("[config] ssid='%s' espip='%s' admin pass=%d caractères\n",
+                wifiSsid, espIp, (int)strlen(adminPass));
 }
 
-void saveConfig() {
-  prefs.begin("nas", false);
+bool saveConfig() {
+  if (!prefs.begin("nas", false)) {
+    Serial.println("[config] ERREUR : ouverture NVS en écriture impossible !");
+    return false;
+  }
   prefs.putString("ssid", wifiSsid);
   prefs.putString("pass", wifiPass);
   prefs.putString("pcurl", pcUrl);
@@ -84,6 +93,17 @@ void saveConfig() {
   prefs.putInt("wakeH", wakeHour);
   prefs.putInt("wakeM", wakeMin);
   prefs.end();
+  return true;
+}
+
+bool verifyConfig() {
+  Preferences chk;
+  if (!chk.begin("nas", true)) return false;
+  bool ok = chk.getString("ssid", "") == String(wifiSsid) &&
+            chk.getString("pass", "") == String(wifiPass) &&
+            chk.getString("espip", "") == String(espIp);
+  chk.end();
+  return ok;
 }
 
 // ---------------- interrogation du PC ----------------
@@ -183,15 +203,18 @@ const char PORTAL_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html><html lang="fr"><
 <style>body{font-family:sans-serif;background:#12141a;color:#eee;padding:20px}
 input{width:100%;padding:8px;margin:4px 0 12px}button{padding:10px 20px}</style></head><body>
 <h1>NAS-Power : configuration</h1>
+<p id="note" style="color:#ffb020">%NOTE%</p>
 <form method="POST" action="/save">
-<label>SSID WiFi<input name="ssid" value="%SSID%"></label>
+<label>SSID WiFi<input name="ssid" list="nets" value="%SSID%"></label>
+<datalist id="nets"></datalist>
 <label>Mot de passe WiFi<input name="pass" type="password" value="%PASS%"></label>
 <label>IP statique de l'ESP32<input name="espip" value="%ESPIP%"></label>
 <label>Passerelle (la box)<input name="espgw" value="%ESPGW%"></label>
 <label>Masque de sous-réseau<input name="espsn" value="%ESPSN%"></label>
 <label>Mot de passe admin (identique au NAS)<input name="apass" value="%APASS%"></label>
 <button>Enregistrer et redémarrer</button>
-<p style="color:#9aa2b5;font-size:13px">L'URL du NAS et le jeton sont envoyés automatiquement par le PC au démarrage : inutile de les saisir.</p></form></body></html>)rawliteral";
+<p style="color:#9aa2b5;font-size:13px">L'URL du NAS et le jeton sont envoyés automatiquement par le PC au démarrage : inutile de les saisir.</p></form>
+<script>fetch("/scan").then(r=>r.json()).then(l=>{document.getElementById("nets").innerHTML=l.map(s=>'<option value="'+s+'">').join("")});</script></body></html>)rawliteral";
 
 void handleSave() {
   strlcpy(wifiSsid, server.arg("ssid").c_str(), sizeof(wifiSsid));
@@ -200,8 +223,21 @@ void handleSave() {
   strlcpy(espGw, server.arg("espgw").c_str(), sizeof(espGw));
   strlcpy(espSn, server.arg("espsn").c_str(), sizeof(espSn));
   strlcpy(adminPass, server.arg("apass").c_str(), sizeof(adminPass));
-  saveConfig();
-  server.send(200, "text/html", "<html><body><p>Enregistre. Redemarrage...</p></body></html>");
+  bool saved = saveConfig() && verifyConfig();
+  Serial.printf("[save] ssid='%s' espip='%s' -> écriture NVS %s\n",
+                wifiSsid, espIp, saved ? "OK (vérifiée)" : "ÉCHOUÉE");
+  server.sendHeader("Cache-Control", "no-store");
+  if (!saved) {
+    server.send(500, "text/html",
+      "<html><body><p style='color:#ff5d5d'>ERREUR : l'écriture en mémoire a échoué. "
+      "La configuration n'est PAS enregistrée. Réessayez ; si cela persiste, "
+      "reflasher avec « pio run -t erase » puis « pio run -t upload ».</p>"
+      "<p><a href='/'>Retour</a></p></body></html>");
+    return;
+  }
+  server.send(200, "text/html",
+    "<html><body><p>Enregistré et vérifié (SSID « " + String(wifiSsid) +
+    " »). Redémarrage… Reconnectez-vous au WiFi de votre box.</p></body></html>");
   delay(1500);
   ESP.restart();
 }
@@ -221,13 +257,30 @@ void startPortal() {
   portalMode = true;
   server.on("/", []() {
     String html = PORTAL_HTML;
+    html.replace("%NOTE%", portalNote.length() ? portalNote : "Configurez le WiFi de l'ESP32.");
     html.replace("%SSID%", wifiSsid);
     html.replace("%PASS%", wifiPass);
     html.replace("%ESPIP%", espIp);
     html.replace("%ESPGW%", espGw);
     html.replace("%ESPSN%", espSn);
     html.replace("%APASS%", adminPass);
+    server.sendHeader("Cache-Control", "no-store");
     server.send(200, "text/html", html);
+  });
+  server.on("/scan", HTTP_GET, []() {
+    int n = WiFi.scanNetworks();
+    String json = "[";
+    for (int i = 0; i < n; i++) {
+      if (i) json += ",";
+      String s = WiFi.SSID(i);
+      s.replace("\\", "'");
+      s.replace("\"", "'");
+      json += "\"" + s + "\"";
+    }
+    json += "]";
+    WiFi.scanDelete();
+    server.sendHeader("Cache-Control", "no-store");
+    server.send(200, "application/json", json);
   });
   server.on("/save", HTTP_POST, handleSave);
   server.begin();
@@ -440,6 +493,7 @@ void setup() {
     // jamais configuré : portail immédiat, sans attendre une connexion vouée
     // à l'échec avec les identifiants d'usine
     Serial.println("[wifi] aucun identifiant configuré -> portail de configuration");
+    portalNote = "Premier démarrage : choisissez votre réseau WiFi ci-dessous.";
     startPortal();
     return;
   }
@@ -461,6 +515,10 @@ void setup() {
   digitalWrite(LED_PIN, LOW);
 
   if (WiFi.status() != WL_CONNECTED) {
+    portalNote = String("Connexion à « ") + wifiSsid +
+                 " » échouée (SSID ou mot de passe ?). Les valeurs enregistrées "
+                 "sont réaffichées ci-dessous — corrigez et enregistrez.";
+    Serial.println("[wifi] connexion échouée -> portail");
     startPortal();
     return;   // le portail tourne seul jusqu'à reconfiguration
   }

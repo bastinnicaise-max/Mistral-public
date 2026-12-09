@@ -157,5 +157,14 @@ déjà `192.168.1.4` par défaut (passerelle `192.168.1.1`).
      5 V ≥ 1 A ;
   4. si le portail a déjà servi : un mauvais SSID sauvegardé ramène au portail
      20 s après chaque boot (LED rapide puis AP).
+- **Après « Enregistré », l'AP NAS-Power disparaît** : c'est **normal** — l'ESP32
+  quitte son propre AP pour rejoindre votre box (écriture vérifiée dans la
+  mémoire, message avec le SSID enregistré). Il devient alors joignable sur son
+  IP statique (http://192.168.1.4). **S'il revient en mode portail**, c'est que
+  la connexion au WiFi a échoué (SSID ou mot de passe erroné) : la page du
+  portail affiche désormais la raison et les valeurs enregistrées, avec la
+  liste des réseaux détectés pour éviter les fautes de frappe.
+- **La page du portail affiche d'anciennes valeurs** : cache du navigateur —
+  le portail envoie maintenant `Cache-Control: no-store` ; rechargez la page.
 - **Heure fausse sur l'ESP32** : le NTP se cale après la connexion WiFi
   (fuseau Europe/Paris intégré).
