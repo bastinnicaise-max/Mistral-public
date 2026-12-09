@@ -88,6 +88,7 @@ async function loadSettings() {
   f.window_end.value = s.window_end;
   f.esp32_url.value = s.esp32_url || "";
   f.esp32_token.value = s.esp32_token || "";
+  f.esp32_admin_pass.value = s.esp32_admin_pass || "";
   f.disk_margin_mb.value = s.disk_margin_mb || "500";
   f.trash_days.value = s.trash_days != null ? s.trash_days : "30";
   f.weather_lat.value = s.weather_lat || "";
@@ -150,10 +151,17 @@ document.addEventListener("DOMContentLoaded", () => {
       inactivity_minutes: f.inactivity_minutes.value,
       window_start: f.window_start.value, window_end: f.window_end.value,
       esp32_url: f.esp32_url.value.trim(), esp32_token: f.esp32_token.value.trim(),
+      esp32_admin_pass: f.esp32_admin_pass.value,
       disk_margin_mb: f.disk_margin_mb.value, trash_days: f.trash_days.value,
       weather_lat: f.weather_lat.value.trim(), weather_lon: f.weather_lon.value.trim(),
       weather_city: f.weather_city.value.trim() } });
     toast("Réglages enregistrés", "success");
+  };
+  $("#btnEspSync").onclick = async () => {
+    $("#espSyncMsg").textContent = "Synchronisation en cours…";
+    const d = await api("/api/admin/power", { method: "POST", json: { action: "esp_sync" } });
+    $("#espSyncMsg").textContent = d.note || (d.ok ? "OK" : "Échec");
+    toast(d.note || (d.ok ? "ESP32 synchronisé" : "Échec de synchronisation"), d.ok ? "success" : "error", 8000);
   };
   $("#pwShutdown").onclick = () => confirm("Éteindre le PC après les tâches actives ?") &&
     powerAction("shutdown");

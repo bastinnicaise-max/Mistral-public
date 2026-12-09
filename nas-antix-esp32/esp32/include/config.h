@@ -12,8 +12,14 @@
 #define DEFAULT_WIFI_PASS   "MotDePasseWiFi"
 
 // --- Serveur NAS sur le PC (antiX) ---
-#define DEFAULT_PC_URL      "http://192.168.1.60:8000"   // IP fixe conseillée (bail DHCP statique)
-#define DEFAULT_PC_TOKEN    "change-moi-jeton-secret"    // identique à esp32_token côté serveur
+#define DEFAULT_PC_URL      "http://192.168.1.60:8000"   // envoyé automatiquement par le PC (provisionnement)
+#define DEFAULT_PC_TOKEN    "change-moi-jeton-secret"    // jeton d'usine : le PC le remplace au provisionnement
+#define DEFAULT_ADMIN_PASS  "admin-esp32"                // = mot de passe admin NAS (identique partout)
+
+// --- Réseau statique de l'ESP32 ---
+#define DEFAULT_ESP_IP      "192.168.1.4"   // adresse fixe de l'ESP32 (configurée aussi côté serveur)
+#define DEFAULT_ESP_GW      "192.168.1.1"   // passerelle (= la box)
+#define DEFAULT_ESP_SN      "255.255.255.0" // masque
 
 // --- Relais (module 5 V, contact sec sur les pins PWR_SW de la carte mère) ---
 #define RELAY_PIN           5        // GPIO sûr sur ESP32-S3 (éviter 0,3,19,20,26-32,35-37,45,46)
@@ -39,4 +45,4 @@
 #define TZ_INFO             "CET-1CEST,M3.5.0,M10.5.0/3"
 
 // --- Portail d'accès (page de l'ESP32) ---
-#define ADMIN_PASSWORD      "admin-esp32"   // demandé pour l'arrêt forcé
+#define ADMIN_PASSWORD      DEFAULT_ADMIN_PASS   // demandé pour l'arrêt forcé

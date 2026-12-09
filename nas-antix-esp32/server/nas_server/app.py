@@ -62,8 +62,26 @@ def create_app(start_threads=True):
         threading.Thread(target=taskrunner.worker_loop, daemon=True).start()
         from . import powerctl
         threading.Thread(target=powerctl.watchdog_loop, daemon=True).start()
+        threading.Thread(target=_esp_provision_loop, daemon=True).start()
 
     return app
+
+
+def _esp_provision_loop():
+    """Push URL + token + admin password to the ESP32 until it accepts them."""
+    import time
+    from . import powerctl
+    time.sleep(15)
+    first = True
+    while True:
+        ok, note = powerctl.provision_esp()
+        if ok:
+            print("[nas] ESP32 configuré automatiquement : %s" % note)
+            return
+        if first:
+            print("[nas] provisionnement ESP32 en attente : %s" % note)
+            first = False
+        time.sleep(60)
 
 
 def request_is_api():

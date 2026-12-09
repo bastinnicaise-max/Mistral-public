@@ -38,9 +38,13 @@ Le script est **idempotent** (relançable sans perte) et s'occupe de tout :
   (`/etc/sudoers.d/nas-poweroff`) ;
 - copie l'application dans `/opt/nas-server`, crée l'arborescence sur
   `/media/Donnees/NAS` (adaptable avec `--data-root CHEMIN`) ;
-- **génère `/etc/nas-server/config.json`** avec une clé secrète aléatoire, un
-  **jeton ESP32 aléatoire** et un **mot de passe admin aléatoire** — les trois
-  sont affichés à la fin du script (notez-les !) ;
+- **génère `/etc/nas-server/config.json`** avec une clé secrète aléatoire et un
+  **jeton ESP32 aléatoire** — affichés à la fin du script (notez-les !) ;
+- **un seul mot de passe admin partout** : le même sert pour l'interface NAS et
+  pour l'arrêt forcé de l'ESP32. Vous pouvez l'imposer avec
+  `--admin-pass VOTREPASS`, sinon il est généré aléatoirement ;
+- **IP statique ESP32** : par défaut `192.168.1.4` (modifiable avec
+  `--esp-ip IP`) ; le serveur est configuré pour lui parler à cette adresse ;
 - installe le démarrage automatique sysVinit (`/etc/init.d/nas-server`) et
   lance le serveur.
 
@@ -65,8 +69,15 @@ curl http://localhost:8000/esp32/status      # -> {"ok":true,...}
 ```
 
 L'interface est alors sur `http://192.168.1.60:8000/` — connectez-vous avec le
-compte admin. L'adresse de l'ESP32 et le jeton partagé se règlent dans la page
-**Admin → Réglages**.
+compte admin. L'adresse de l'ESP32, le jeton et le mot de passe admin ESP32 se
+règlent dans la page **Admin → Réglages** (bouton « Synchroniser l'ESP32 » pour
+pousser la configuration vers la carte).
+
+> **Provisionnement automatique** : au démarrage, le serveur envoie tout seul à
+> l'ESP32 (à son IP statique) son URL, le jeton partagé et le mot de passe
+> admin. Une carte d'usine (jeton `change-moi-jeton-secret`) est acceptée une
+> fois pour ce premier appairage. Vous n'avez donc **rien à saisir côté
+> ESP32** à part le WiFi.
 
 ## Étape 2 — Câbler l'ESP32
 
@@ -79,17 +90,20 @@ Avec [PlatformIO](https://platformio.org/) (VS Code ou CLI) :
 
 ```bash
 cd nas-antix-esp32/esp32
-# option A : modifier include/config.h (WiFi, IP du NAS, jeton) puis :
 pio run -t upload && pio device monitor
 ```
 
-Le jeton (`DEFAULT_PC_TOKEN`) doit être **identique** à `esp32_token` dans la
-page Admin du serveur.
+Rien à modifier dans `include/config.h` : l'IP du NAS et le jeton sont envoyés
+automatiquement par le serveur (provisionnement). L'IP statique de l'ESP32 est
+déjà `192.168.1.4` par défaut (passerelle `192.168.1.1`).
 
 > Pas d'IDE ? `pio ci src/main.cpp` ou l'extension Arduino IDE 2 avec l'URL de
 > carte ESP32 fonctionnent aussi. Le portail intégré permet de corriger
-> WiFi/URL/jeton sans reflasher : si le WiFi échoue, l'ESP32 ouvre un point
-> d'accès **NAS-Power** (mot de passe `config1234`) avec un formulaire.
+> WiFi/IP/mot de passe admin sans reflasher : si le WiFi échoue, l'ESP32 ouvre
+> un point d'accès **NAS-Power** (mot de passe `config1234`) avec un formulaire
+> (SSID, mot de passe WiFi, IP statique, passerelle, masque, mot de passe
+> admin). L'URL du NAS et le jeton n'y figurent pas : le serveur les pousse
+> tout seul.
 
 ## Étape 4 — Vérifier la chaîne complète
 

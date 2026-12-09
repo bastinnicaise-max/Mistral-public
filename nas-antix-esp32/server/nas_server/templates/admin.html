@@ -33,10 +33,14 @@
           <input name="window_start" type="number" min="0" max="23"></label>
         <label>Fin de la fenêtre de travail (heures)
           <input name="window_end" type="number" min="1" max="24"></label>
-        <label>URL de l'ESP32 (ex: http://192.168.1.50)
+        <label>URL de l'ESP32 (ex: http://192.168.1.4 — IP statique de la carte)
           <input name="esp32_url" placeholder="http://…"></label>
         <label>Jeton partagé ESP32
           <input name="esp32_token" placeholder="jeton"></label>
+        <label>Mot de passe admin ESP32 (laisser identique au compte admin du NAS)
+          <input name="esp32_admin_pass" placeholder="mot de passe"></label>
+        <button type="button" id="btnEspSync">🔄 Synchroniser l'ESP32 (envoyer URL + jeton + mot de passe)</button>
+        <div id="espSyncMsg" class="muted"></div>
         <label>Marge disque à ne pas franchir (Mo)
           <input name="disk_margin_mb" type="number" min="0"></label>
         <label>Purge automatique de la corbeille (jours, 0 = jamais)

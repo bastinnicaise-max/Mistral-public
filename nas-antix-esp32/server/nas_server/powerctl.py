@@ -10,6 +10,7 @@ from . import taskrunner
 
 POWEROFF_CMD = "/sbin/poweroff"
 SUDO = "/usr/bin/sudo"
+DEFAULT_ESP_TOKEN = "change-moi-jeton-secret"
 
 
 def esp32_url():
@@ -20,14 +21,65 @@ def esp32_token():
     return app_settings.get("esp32_token") or ""
 
 
-def _esp_request(path, payload=None, timeout=4):
+def esp32_admin_pass():
+    return app_settings.get("esp32_admin_pass") or ""
+
+
+def server_url():
+    """URL du serveur NAS vue depuis le réseau local."""
+    import socket
+    override = (config.get("public_url") or "").rstrip("/")
+    if override:
+        return override
+    port = config.get("port") or 8000
+    ip = ""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+    except OSError:
+        try:
+            ip = socket.gethostbyname(socket.gethostname())
+        except OSError:
+            ip = ""
+    if not ip or ip.startswith("127."):
+        return ""
+    return "http://%s:%s" % (ip, port)
+
+
+def provision_esp():
+    """Push our URL, token and admin password into the ESP32 (auto setup).
+    Returns (ok, note). A factory-fresh ESP32 still holds the default token,
+    which is accepted once for the first provisioning."""
+    base = esp32_url()
+    if not base:
+        return False, "adresse de l'ESP32 non configurée (réglages admin)"
+    token = esp32_token()
+    if not token:
+        return False, "jeton ESP32 non configuré (réglages admin)"
+    url = server_url()
+    if not url:
+        return False, "URL du serveur introuvable (pas de réseau ?)"
+    payload = {"pcurl": url, "token": token}
+    ap = esp32_admin_pass()
+    if ap:
+        payload["adminpass"] = ap
+    if _esp_request("/api/provision", payload, timeout=5):
+        return True, "URL, jeton et mot de passe admin envoyés à l'ESP32"
+    if _esp_request("/api/provision", payload, timeout=5, token=DEFAULT_ESP_TOKEN):
+        return True, "ESP32 neuf configuré automatiquement (jeton d'usine accepté)"
+    return False, "ESP32 injoignable sur %s (vérifiez qu'il est allumé et son IP)" % base
+
+
+def _esp_request(path, payload=None, timeout=4, token=None):
     """POST JSON to the ESP32. Returns True on success, False otherwise."""
     base = esp32_url()
     if not base:
         return False
     url = base + path
     data = None
-    headers = {"X-ESP-Token": esp32_token()}
+    headers = {"X-ESP-Token": token if token is not None else esp32_token()}
     if payload is not None:
         import json
         data = json.dumps(payload).encode()

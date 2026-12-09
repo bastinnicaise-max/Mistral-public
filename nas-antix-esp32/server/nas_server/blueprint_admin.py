@@ -137,7 +137,7 @@ def set_settings():
     admin = _need_admin()
     data = request.json or {}
     allowed = {"inactivity_minutes", "window_start", "window_end", "esp32_url", "esp32_token",
-               "disk_margin_mb", "trash_days", "weather_lat", "weather_lon", "weather_city"}
+               "esp32_admin_pass", "disk_margin_mb", "trash_days", "weather_lat", "weather_lon", "weather_city"}
     for k, v in data.items():
         if k in allowed:
             app_settings.set(k, v)
@@ -219,6 +219,10 @@ def power():
         return jsonify({"ok": ok})
     if action == "wake_clear":
         return jsonify({"ok": powerctl.clear_wake()})
+    if action == "esp_sync":
+        ok, note = powerctl.provision_esp()
+        db.log_activity(admin["id"], "esp_sync", note)
+        return jsonify({"ok": ok, "note": note})
     if action == "esp_ping":
         ok = powerctl._esp_request("/api/ping")
         return jsonify({"ok": ok})

@@ -23,6 +23,7 @@ Preferences prefs;
 WebServer server(80);
 
 char wifiSsid[65], wifiPass[65], pcUrl[128], pcToken[65];
+char adminPass[65], espIp[16], espGw[16], espSn[16];
 
 enum PcState { PC_OFF, PC_ON, PC_BOOTING, PC_ERROR };
 PcState pcState = PC_OFF;
@@ -58,6 +59,10 @@ void loadConfig() {
   strlcpy(wifiPass, prefs.getString("pass", DEFAULT_WIFI_PASS).c_str(), sizeof(wifiPass));
   strlcpy(pcUrl, prefs.getString("pcurl", DEFAULT_PC_URL).c_str(), sizeof(pcUrl));
   strlcpy(pcToken, prefs.getString("token", DEFAULT_PC_TOKEN).c_str(), sizeof(pcToken));
+  strlcpy(adminPass, prefs.getString("apass", DEFAULT_ADMIN_PASS).c_str(), sizeof(adminPass));
+  strlcpy(espIp, prefs.getString("espip", DEFAULT_ESP_IP).c_str(), sizeof(espIp));
+  strlcpy(espGw, prefs.getString("espgw", DEFAULT_ESP_GW).c_str(), sizeof(espGw));
+  strlcpy(espSn, prefs.getString("espsn", DEFAULT_ESP_SN).c_str(), sizeof(espSn));
   wakeEnabled = prefs.getBool("wakeEn", false);
   wakeHour = prefs.getInt("wakeH", DEFAULT_WAKE_HOUR);
   wakeMin = prefs.getInt("wakeM", DEFAULT_WAKE_MIN);
@@ -70,6 +75,10 @@ void saveConfig() {
   prefs.putString("pass", wifiPass);
   prefs.putString("pcurl", pcUrl);
   prefs.putString("token", pcToken);
+  prefs.putString("apass", adminPass);
+  prefs.putString("espip", espIp);
+  prefs.putString("espgw", espGw);
+  prefs.putString("espsn", espSn);
   prefs.putBool("wakeEn", wakeEnabled);
   prefs.putInt("wakeH", wakeHour);
   prefs.putInt("wakeM", wakeMin);
@@ -176,15 +185,20 @@ input{width:100%;padding:8px;margin:4px 0 12px}button{padding:10px 20px}</style>
 <form method="POST" action="/save">
 <label>SSID WiFi<input name="ssid" value="%SSID%"></label>
 <label>Mot de passe WiFi<input name="pass" type="password" value="%PASS%"></label>
-<label>URL du NAS<input name="pcurl" value="%PCURL%"></label>
-<label>Jeton partagé<input name="token" value="%TOKEN%"></label>
-<button>Enregistrer et redémarrer</button></form></body></html>)rawliteral";
+<label>IP statique de l'ESP32<input name="espip" value="%ESPIP%"></label>
+<label>Passerelle (la box)<input name="espgw" value="%ESPGW%"></label>
+<label>Masque de sous-réseau<input name="espsn" value="%ESPSN%"></label>
+<label>Mot de passe admin (identique au NAS)<input name="apass" value="%APASS%"></label>
+<button>Enregistrer et redémarrer</button>
+<p style="color:#9aa2b5;font-size:13px">L'URL du NAS et le jeton sont envoyés automatiquement par le PC au démarrage : inutile de les saisir.</p></form></body></html>)rawliteral";
 
 void handleSave() {
   strlcpy(wifiSsid, server.arg("ssid").c_str(), sizeof(wifiSsid));
   strlcpy(wifiPass, server.arg("pass").c_str(), sizeof(wifiPass));
-  strlcpy(pcUrl, server.arg("pcurl").c_str(), sizeof(pcUrl));
-  strlcpy(pcToken, server.arg("token").c_str(), sizeof(pcToken));
+  strlcpy(espIp, server.arg("espip").c_str(), sizeof(espIp));
+  strlcpy(espGw, server.arg("espgw").c_str(), sizeof(espGw));
+  strlcpy(espSn, server.arg("espsn").c_str(), sizeof(espSn));
+  strlcpy(adminPass, server.arg("apass").c_str(), sizeof(adminPass));
   saveConfig();
   server.send(200, "text/html", "<html><body><p>Enregistre. Redemarrage...</p></body></html>");
   delay(1500);
@@ -200,8 +214,10 @@ void startPortal() {
     String html = PORTAL_HTML;
     html.replace("%SSID%", wifiSsid);
     html.replace("%PASS%", wifiPass);
-    html.replace("%PCURL%", pcUrl);
-    html.replace("%TOKEN%", pcToken);
+    html.replace("%ESPIP%", espIp);
+    html.replace("%ESPGW%", espGw);
+    html.replace("%ESPSN%", espSn);
+    html.replace("%APASS%", adminPass);
     server.send(200, "text/html", html);
   });
   server.on("/save", HTTP_POST, handleSave);
@@ -286,12 +302,31 @@ poll(); setInterval(poll,5000);
 </script></body></html>)rawliteral";
 
 bool checkAdminPass() {
-  return server.header("X-Admin-Pass") == ADMIN_PASSWORD || server.arg("pass") == ADMIN_PASSWORD ||
-         (pcToken[0] != '\0' && server.header("X-ESP-Token") == pcToken);
+  String p = server.header("X-Admin-Pass");
+  if (p.length() && p == adminPass) return true;
+  if (server.arg("pass") == adminPass) return true;
+  return pcToken[0] != '\0' && server.header("X-ESP-Token") == pcToken;
 }
 
 bool checkEspToken() {
   return server.header("X-ESP-Token") == pcToken;
+}
+
+String jsonStr(const String& body, const char* key) {
+  int i = body.indexOf(String("\"") + key + "\"");
+  if (i < 0) return "";
+  i = body.indexOf(':', i);
+  if (i < 0) return "";
+  i++;
+  while (i < (int)body.length() && body[i] == ' ') i++;
+  if (i >= (int)body.length() || body[i] != '"') return "";
+  i++;
+  String out;
+  while (i < (int)body.length() && body[i] != '"') {
+    if (body[i] == '\\' && i + 1 < (int)body.length()) i++;
+    out += body[i++];
+  }
+  return out;
 }
 
 String jsonArg(const String& body, const char* key) {
@@ -359,6 +394,26 @@ void registerRoutes() {
     Serial.printf("[wake] programmation : %s %02d:%02d\n", wakeEnabled ? "ON" : "OFF", wakeHour, wakeMin);
     server.send(200, "application/json", "{\"ok\":true}");
   });
+  server.on("/api/provision", HTTP_POST, []() {
+    String tok = server.header("X-ESP-Token");
+    if (tok != pcToken && tok != DEFAULT_PC_TOKEN) {
+      server.send(403, "application/json", "{\"ok\":false}");
+      return;
+    }
+    String body = server.arg("plain");
+    bool changed = false;
+    String url = jsonStr(body, "pcurl");
+    String newtok = jsonStr(body, "token");
+    String apass = jsonStr(body, "adminpass");
+    if (url.length()) { strlcpy(pcUrl, url.c_str(), sizeof(pcUrl)); changed = true; }
+    if (newtok.length()) { strlcpy(pcToken, newtok.c_str(), sizeof(pcToken)); changed = true; }
+    if (apass.length()) { strlcpy(adminPass, apass.c_str(), sizeof(adminPass)); changed = true; }
+    if (changed) {
+      saveConfig();
+      Serial.printf("[provision] config recue du PC : url=%s (jeton et mot de passe admin mis a jour)\n", pcUrl);
+    }
+    server.send(200, "application/json", "{\"ok\":true}");
+  });
   server.onNotFound([]() { server.send(404, "application/json", "{\"ok\":false}"); });
 }
 
@@ -374,6 +429,12 @@ void setup() {
 
   Serial.printf("[wifi] connexion a %s\n", wifiSsid);
   WiFi.mode(WIFI_STA);
+  IPAddress ip, gw, sn;
+  if (ip.fromString(espIp) && gw.fromString(espGw) && sn.fromString(espSn) &&
+      ip != IPAddress(0, 0, 0, 0)) {
+    WiFi.config(ip, gw, sn);
+    Serial.printf("[wifi] IP statique : %s (passerelle %s)\n", espIp, espGw);
+  }
   WiFi.begin(wifiSsid, wifiPass);
   uint32_t t0 = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) {

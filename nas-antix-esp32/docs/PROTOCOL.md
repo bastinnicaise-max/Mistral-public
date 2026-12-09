@@ -37,6 +37,16 @@ Enregistré dans la NVS : survit aux redémarrages. À l'heure dite, si le PC es
 ### `GET /api/ping` (jeton requis) → `{"ok": true}`
 Test de vie inverse.
 
+### `POST /api/provision` (jeton requis — jeton d'usine accepté une fois)
+```json
+{"pcurl": "http://192.168.1.60:8000", "token": "<nouveau jeton>", "adminpass": "<mot de passe admin>"}
+```
+Appairage automatique : au démarrage du serveur (puis toutes les minutes jusqu'au
+succès), le PC pousse son URL, le jeton partagé et le mot de passe admin vers
+l'ESP32 à son IP statique. Une carte neuve (jeton d'usine
+`change-moi-jeton-secret`) accepte ce premier envoi ; ensuite seul le vrai jeton
+fonctionne. Tout est persisté en NVS.
+
 ## Séquence de démarrage (machine à états ESP32)
 
 ```
