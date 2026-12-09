@@ -1,3 +1,4 @@
+import os
 import threading
 
 from flask import Flask
@@ -28,6 +29,10 @@ def create_app(start_threads=True):
     taskrunner.init_tools()
     taskrunner.recover_after_boot()
     bootstrap_admin()
+    if not app_settings.get("esp32_token"):
+        # sans jeton, /esp32/ping rejetterait l'ESP32 en 403 pour toujours :
+        # on en génère un, que le provisionnement poussera à la carte
+        app_settings.set("esp32_token", os.urandom(16).hex())
     db.cleanup_sessions(config.get("session_days"))
 
     app = Flask(__name__)
