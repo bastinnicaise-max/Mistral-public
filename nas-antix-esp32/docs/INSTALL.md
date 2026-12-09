@@ -165,11 +165,20 @@ de la box ni de choisir une IP libre.
 - **Après « Enregistré », l'AP NAS-Power disparaît** : c'est **normal** — l'ESP32
   quitte son propre AP pour rejoindre votre box (écriture vérifiée dans la
   mémoire, message avec le SSID enregistré). Il devient alors joignable sur son
-  son adresse (http://nas-power.local, ou son IP). **S'il revient en mode
-  portail**, c'est que
-  la connexion au WiFi a échoué (SSID ou mot de passe erroné) : la page du
-  portail affiche désormais la raison et les valeurs enregistrées, avec la
-  liste des réseaux détectés pour éviter les fautes de frappe.
+  adresse (http://nas-power.local, ou son IP). **S'il revient en mode portail**,
+  c'est que la connexion au WiFi a échoué : la page du portail affiche
+  désormais **pourquoi** :
+  - « le réseau est pourtant bien détecté » → **mot de passe erroné**, ou box
+    en WPA3 seul / WEP (mettre la box en WPA2 ou WPA2/WPA3 mixte) ;
+  - « réseau INVISIBLE » → hors de portée, ou réseau **5 GHz seul** (l'ESP32
+    ne voit que le 2,4 GHz).
+  La liste des réseaux détectés est affichée dans le champ SSID pour éviter
+  les fautes de frappe.
+- **Déconnecté du portail pendant la saisie** (le téléphone repart vers son
+  propre WiFi) : corrigé côté firmware — la liste des réseaux est capturée
+  une seule fois à l'ouverture du portail, sans balayage pendant que vous
+  tapez. Si cela arrive encore, désactivez sur le téléphone le « retour
+  automatique » aux réseaux mobiles/données pendant la configuration.
 - **La page du portail affiche d'anciennes valeurs** : cache du navigateur —
   le portail envoie maintenant `Cache-Control: no-store` ; rechargez la page.
 - **Heure fausse sur l'ESP32** : le NTP se cale après la connexion WiFi
