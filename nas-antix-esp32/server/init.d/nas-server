@@ -14,12 +14,36 @@ CONFIG="/etc/nas-server/config.json"
 PIDFILE="/var/run/nas-server.pid"
 LOGFILE="/var/log/nas-server.log"
 
+data_root() {
+  /usr/bin/python3 -c 'import json;print(json.load(open("'"$CONFIG"'")).get("data_root",""))' 2>/dev/null || echo ""
+}
+
+wait_data_disk() {
+  # le disque de données peut être monté tard (session automatique, udisks)
+  DR="$(data_root)"
+  [ -n "$DR" ] || return 0
+  PARENT="$(dirname "$DR")"
+  i=0
+  while [ ! -d "$PARENT" ] && [ "$i" -lt 60 ]; do
+    [ "$i" -eq 0 ] && echo "En attente du disque de données ($PARENT)..."
+    sleep 2
+    i=$((i + 1))
+  done
+}
+
 case "$1" in
   start)
+    if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+      echo "nas-server tourne déjà (pid $(cat "$PIDFILE"))"
+      exit 0
+    fi
     echo "Démarrage du serveur NAS..."
+    wait_data_disk
     start-stop-daemon --start --background --make-pidfile --pidfile "$PIDFILE" \
       --chuid "$DAEMON_USER" --chdir "$DAEMON_DIR" \
-      --exec /usr/bin/python3 -- -m nas_server.app
+      --startas /bin/sh -- -c 'exec /usr/bin/python3 -m nas_server.app'
+    # le serveur attend lui-même le disque et retente toutes les 10 s
+    # si le montage arrive après le démarrage (voir /var/log/nas-server.log)
     ;;
   stop)
     echo "Arrêt du serveur NAS..."

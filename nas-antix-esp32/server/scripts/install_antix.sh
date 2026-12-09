@@ -2,8 +2,9 @@
 # ============================================================================
 #  Installateur du NAS "à la demande" — tour antiX 32 bits
 #
-#  À lancer EN ROOT sur la tour :
+#  À lancer EN ROOT sur la tour (avec bash, pas sh) :
 #      sudo bash install_antix.sh
+#  (lancé avec « sh », le script se relance tout seul sous bash)
 #
 #  Options :
 #      --data-root CHEMIN     racine des données (défaut : /media/Donnees/NAS)
@@ -16,6 +17,12 @@
 #  Le script est idempotent : on peut le relancer sans perdre la config
 #  existante (/etc/nas-server/config.json) ni les données.
 # ============================================================================
+# antiX : « sh » pointe vers dash, qui refuse « set -o pipefail » →
+# on se relance sous bash AVANT toute autre instruction
+if [ -z "${BASH_VERSION:-}" ]; then
+  echo "[i] lancé avec sh/dash : relance sous bash…"
+  exec bash "$0" "$@"
+fi
 set -euo pipefail
 
 NAS_USER="nas"
@@ -131,7 +138,10 @@ cp -r "$SRC_DIR/nas_server" "$APP_DIR/"
 rm -rf "$APP_DIR/nas_server/__pycache__"
 chown -R root:root "$APP_DIR"
 chmod -R a+rX "$APP_DIR"
-echo "  OK"
+# le serveur tourne depuis /opt : la clé USB / le dépôt peuvent être retirés
+python3 -m compileall -q "$APP_DIR/nas_server" \
+  || die "copie invalide dans $APP_DIR — vérifiez l'espace disque et relancez."
+echo "  OK (copié depuis $SRC_DIR — le dépôt sur clé USB n'est plus nécessaire au fonctionnement)"
 
 step "5/9 Configuration : $ETC_DIR/config.json"
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"

@@ -112,7 +112,13 @@ _MIGRATIONS = [
 
 def init(db_path):
     global _CONN
-    os.makedirs(os.path.dirname(db_path), exist_ok=True)
+    parent = os.path.dirname(db_path)
+    mount = os.path.dirname(parent)
+    if not os.path.isdir(mount):
+        # ne pas recréer l'arborescence sur le disque système si le disque
+        # de données n'est pas encore monté (démarrage avant la session)
+        raise RuntimeError("disque de données absent (non monté ?) : %s" % parent)
+    os.makedirs(parent, exist_ok=True)
     _CONN = sqlite3.connect(db_path, check_same_thread=False)
     _CONN.row_factory = sqlite3.Row
     _CONN.execute("PRAGMA journal_mode=WAL")

@@ -135,7 +135,13 @@ déjà `192.168.1.4` par défaut (passerelle `192.168.1.1`).
 - **Le PC démarre en boucle** : relais branché sur le contact **NC** au lieu de
   **NO** — voir WIRING.md.
 - **Le serveur ne démarre pas au boot** : `sudo /etc/init.d/nas-server status`,
-  logs dans `/var/log/nas-server.log`.
+  logs dans `/var/log/nas-server.log`. Le service démarre **avant la session**
+  (même en connexion automatique sans mot de passe) et attend le disque de
+  données : si `/media/Donnees` est monté tard (par la session), le serveur
+  retente toutes les 10 s et démarre dès que le disque est là.
+- **« Illegal option -o pipefail »** : vous avez lancé le script avec `sh`.
+  Relancez avec `sudo bash install_antix.sh` (ou laissez faire : le script se
+  relance maintenant tout seul sous bash).
 - **Tâches « échec ffmpeg »** : le log exact est dans
   `/media/Donnees/NAS/logs/task_<id>.log`.
 - **Heure fausse sur l'ESP32** : le NTP se cale après la connexion WiFi

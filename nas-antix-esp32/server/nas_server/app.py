@@ -95,8 +95,17 @@ def _db_path():
 
 
 def main():
-    app = create_app(start_threads=True)
-    app_settings.set("last_activity", __import__("time").time())
+    import time
+    app = None
+    while app is None:
+        try:
+            app = create_app(start_threads=True)
+        except Exception as e:
+            print("[nas] démarrage impossible (%s) — nouvel essai dans 10 s "
+                  "(le disque de données est peut-être monté après la session)" % e,
+                  flush=True)
+            time.sleep(10)
+    app_settings.set("last_activity", time.time())
     app.run(host=config.get("host"), port=config.get("port"), threaded=True,
             use_reloader=False)
 
