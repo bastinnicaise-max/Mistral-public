@@ -144,5 +144,18 @@ déjà `192.168.1.4` par défaut (passerelle `192.168.1.1`).
   relance maintenant tout seul sous bash).
 - **Tâches « échec ffmpeg »** : le log exact est dans
   `/media/Donnees/NAS/logs/task_<id>.log`.
+- **L'AP « NAS-Power » n'apparaît pas** :
+  1. au **premier boot**, l'AP démarre immédiatement et la LED clignote
+     **lentement** (~1 fois/s) en mode portail ; pendant l'essai WiFi (SSID déjà
+     configuré), la LED clignote **vite** pendant 20 s — l'AP n'arrive qu'après ;
+  2. vérifiez que vous cherchez un réseau **2,4 GHz** (l'ESP32 ne fait pas de
+     5 GHz) ;
+  3. **débranchez le relais et rebranchez l'ESP32 seul** : un module relais 5 V
+     mal alimenté peut faire décrocher l'USB (reset « brownout » au moment où
+     la radio démarre) — la carte redémarre en boucle et l'AP n'apparaît jamais.
+     Dans ce cas, alimentez via un autre port/périphérique USB ou un chargeur
+     5 V ≥ 1 A ;
+  4. si le portail a déjà servi : un mauvais SSID sauvegardé ramène au portail
+     20 s après chaque boot (LED rapide puis AP).
 - **Heure fausse sur l'ESP32** : le NTP se cale après la connexion WiFi
   (fuseau Europe/Paris intégré).

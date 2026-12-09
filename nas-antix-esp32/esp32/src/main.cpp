@@ -35,6 +35,7 @@ uint32_t lastPoll = 0;
 uint32_t lastWakeCheck = 0;
 int lastTriggerDay = -1;
 
+bool portalMode = false;
 bool wakeEnabled = false;
 int wakeHour = DEFAULT_WAKE_HOUR, wakeMin = DEFAULT_WAKE_MIN;
 
@@ -206,10 +207,18 @@ void handleSave() {
 }
 
 void startPortal() {
+  // couper proprement la tentative STA : un scan/connect en cours empêche
+  // les beacons de l'AP d'être émis (le SSID n'apparaît jamais sinon)
+  WiFi.disconnect(true, true);
+  delay(200);
   WiFi.mode(WIFI_AP);
-  WiFi.softAP("NAS-Power", "config1234");
-  Serial.print("[portal] AP actif, ouvrez http://");
+  delay(200);
+  if (!WiFi.softAP("NAS-Power", "config1234")) {
+    Serial.println("[portal] ERREUR : softAP a échoué !");
+  }
+  Serial.print("[portal] AP « NAS-Power » actif (mot de passe config1234), ouvrez http://");
   Serial.println(WiFi.softAPIP());
+  portalMode = true;
   server.on("/", []() {
     String html = PORTAL_HTML;
     html.replace("%SSID%", wifiSsid);
@@ -427,6 +436,14 @@ void setup() {
 
   loadConfig();
 
+  if (String(wifiSsid) == DEFAULT_WIFI_SSID) {
+    // jamais configuré : portail immédiat, sans attendre une connexion vouée
+    // à l'échec avec les identifiants d'usine
+    Serial.println("[wifi] aucun identifiant configuré -> portail de configuration");
+    startPortal();
+    return;
+  }
+
   Serial.printf("[wifi] connexion a %s\n", wifiSsid);
   WiFi.mode(WIFI_STA);
   IPAddress ip, gw, sn;
@@ -464,6 +481,12 @@ void setup() {
 void loop() {
   server.handleClient();
   uint32_t now = millis();
+
+  if (portalMode) {
+    // clignotement lent = mode portail (AP en attente de configuration)
+    digitalWrite(LED_PIN, (now / 800) % 2 ? HIGH : LOW);
+    return;
+  }
 
   if (WiFi.status() == WL_CONNECTED && now - lastPoll >= PC_POLL_MS) {
     lastPoll = now;
