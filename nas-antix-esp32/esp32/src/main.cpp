@@ -286,11 +286,27 @@ poll(); setInterval(poll,5000);
 </script></body></html>)rawliteral";
 
 bool checkAdminPass() {
-  return server.header("X-Admin-Pass") == ADMIN_PASSWORD || server.arg("pass") == ADMIN_PASSWORD;
+  return server.header("X-Admin-Pass") == ADMIN_PASSWORD || server.arg("pass") == ADMIN_PASSWORD ||
+         (pcToken[0] != '\0' && server.header("X-ESP-Token") == pcToken);
 }
 
 bool checkEspToken() {
   return server.header("X-ESP-Token") == pcToken;
+}
+
+String jsonArg(const String& body, const char* key) {
+  int i = body.indexOf(String("\"") + key + "\"");
+  if (i < 0) return "";
+  i = body.indexOf(':', i);
+  if (i < 0) return "";
+  i++;
+  while (i < (int)body.length() && (body[i] == ' ' || body[i] == '\t')) i++;
+  int j = i;
+  while (j < (int)body.length() && (isDigit(body[j]) || body[j] == '-')) j++;
+  if (j > i) return body.substring(i, j);
+  if (body.startsWith("true", i)) return "true";
+  if (body.startsWith("false", i)) return "false";
+  return "";
 }
 
 void handleStatus() {
@@ -308,7 +324,7 @@ void registerRoutes() {
   server.on("/", HTTP_GET, []() {
     String html = INDEX_HTML;
     html.replace("%PCURL%", pcUrl);
-    server.send_P(200, "text/html", html);
+    server.send(200, "text/html", html);
   });
   server.on("/api/status", HTTP_GET, handleStatus);
   server.on("/api/boot", HTTP_POST, []() {
@@ -334,9 +350,11 @@ void registerRoutes() {
   });
   server.on("/api/wake", HTTP_POST, []() {
     if (!checkEspToken()) { server.send(403, "application/json", "{\"ok\":false}"); return; }
-    wakeEnabled = server.arg("enabled") == "true";
-    if (server.hasArg("hour")) wakeHour = server.arg("hour").toInt();
-    if (server.hasArg("minute")) wakeMin = server.arg("minute").toInt();
+    String body = server.hasArg("plain") ? server.arg("plain") : String("");
+    wakeEnabled = jsonArg(body, "enabled") == "true";
+    String h = jsonArg(body, "hour"), m = jsonArg(body, "minute");
+    if (h.length()) wakeHour = h.toInt();
+    if (m.length()) wakeMin = m.toInt();
     saveConfig();
     Serial.printf("[wake] programmation : %s %02d:%02d\n", wakeEnabled ? "ON" : "OFF", wakeHour, wakeMin);
     server.send(200, "application/json", "{\"ok\":true}");
@@ -374,6 +392,8 @@ void setup() {
   configTzTime(TZ_INFO, "pool.ntp.org", "time.nist.gov", "time.google.com");
 
   registerRoutes();
+  static const char* kHeaders[] = {"X-Admin-Pass", "X-ESP-Token"};
+  server.collectHeaders(kHeaders, 2);
   server.begin();
 
   // état initial du PC
