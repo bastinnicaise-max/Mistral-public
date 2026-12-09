@@ -37,6 +37,8 @@ uint32_t lastWakeCheck = 0;
 int lastTriggerDay = -1;
 String lastRegisteredIP;
 
+#define PORTAL_SCAN_MAX 20
+
 bool portalMode = false;
 String portalNote;
 // résultats du dernier scan WiFi, remplis HORS mode AP : un scan synchrone
@@ -48,8 +50,6 @@ bool wakeEnabled = false;
 int wakeHour = DEFAULT_WAKE_HOUR, wakeMin = DEFAULT_WAKE_MIN;
 
 int pcTasksRunning = 0, pcTasksWaiting = 0;
-
-#define PORTAL_SCAN_MAX 20
 
 // ---------------- relais ----------------
 
