@@ -26,6 +26,22 @@ def _pc_state():
     }
 
 
+@bp.route("/register", methods=["POST"])
+def register():
+    """The ESP32 announces its own IP (DHCP-friendly): we update esp32_url."""
+    if not _check_token():
+        return jsonify({"ok": False, "error": "bad token"}), 403
+    ip = ((request.json or {}).get("ip") or "").strip()
+    parts = ip.split(".")
+    if len(parts) != 4 or not all(p.isdigit() and 0 <= int(p) <= 255 for p in parts):
+        return jsonify({"ok": False, "error": "bad ip"}), 400
+    url = "http://%s" % ip
+    if app_settings.get("esp32_url") != url:
+        app_settings.set("esp32_url", url)
+        db.log_activity(None, "esp_register", "adresse ESP32 -> %s" % url)
+    return jsonify({"ok": True, "esp32_url": url})
+
+
 @bp.route("/ping")
 def ping():
     """Poll endpoint for the ESP32 (every 5 s). Does NOT count as user activity."""

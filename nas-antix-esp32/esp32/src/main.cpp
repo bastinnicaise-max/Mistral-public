@@ -10,6 +10,7 @@
 
 #include <Arduino.h>
 #include <WiFi.h>
+#include <ESPmDNS.h>
 #include <WebServer.h>
 #include <HTTPClient.h>
 #include <Preferences.h>
@@ -34,6 +35,7 @@ uint32_t bootDeadline = 0;
 uint32_t lastPoll = 0;
 uint32_t lastWakeCheck = 0;
 int lastTriggerDay = -1;
+String lastRegisteredIP;
 
 bool portalMode = false;
 String portalNote;
@@ -107,6 +109,24 @@ bool verifyConfig() {
 }
 
 // ---------------- interrogation du PC ----------------
+
+void registerWithPc() {
+  // annonce notre adresse au serveur : il met à jour tout seul l'URL de
+  // l'ESP32 dans ses réglages (utile en DHCP où l'IP peut changer)
+  HTTPClient http;
+  String url = String(pcUrl) + "/esp32/register";
+  http.setConnectTimeout(1500);
+  http.setTimeout(2500);
+  http.begin(url);
+  http.addHeader("X-ESP-Token", pcToken);
+  http.addHeader("Content-Type", "application/json");
+  int code = http.POST("{\"ip\":\"" + WiFi.localIP().toString() + "\"}");
+  http.end();
+  if (code == 200) {
+    lastRegisteredIP = WiFi.localIP().toString();
+    Serial.printf("[register] adresse %s annoncée au serveur\n", lastRegisteredIP.c_str());
+  }
+}
 
 bool checkPc() {
   HTTPClient http;
@@ -208,9 +228,9 @@ input{width:100%;padding:8px;margin:4px 0 12px}button{padding:10px 20px}</style>
 <label>SSID WiFi<input name="ssid" list="nets" value="%SSID%"></label>
 <datalist id="nets"></datalist>
 <label>Mot de passe WiFi<input name="pass" type="password" value="%PASS%"></label>
-<label>IP statique de l'ESP32<input name="espip" value="%ESPIP%"></label>
-<label>Passerelle (la box)<input name="espgw" value="%ESPGW%"></label>
-<label>Masque de sous-réseau<input name="espsn" value="%ESPSN%"></label>
+<label>IP statique (laisser vide = automatique, recommandé)<input name="espip" value="%ESPIP%" placeholder="automatique"></label>
+<label>Passerelle (la box) — seulement si IP statique<input name="espgw" value="%ESPGW%" placeholder="automatique"></label>
+<label>Masque — seulement si IP statique<input name="espsn" value="%ESPSN%" placeholder="automatique"></label>
 <label>Mot de passe admin (identique au NAS)<input name="apass" value="%APASS%"></label>
 <button>Enregistrer et redémarrer</button>
 <p style="color:#9aa2b5;font-size:13px">L'URL du NAS et le jeton sont envoyés automatiquement par le PC au démarrage : inutile de les saisir.</p></form>
@@ -254,6 +274,9 @@ void startPortal() {
   }
   Serial.print("[portal] AP « NAS-Power » actif (mot de passe config1234), ouvrez http://");
   Serial.println(WiFi.softAPIP());
+  if (MDNS.begin("nas-power")) {
+    MDNS.addService("http", "tcp", 80);
+  }
   portalMode = true;
   server.on("/", []() {
     String html = PORTAL_HTML;
@@ -525,6 +548,10 @@ void setup() {
 
   Serial.print("[wifi] IP : ");
   Serial.println(WiFi.localIP());
+  if (MDNS.begin("nas-power")) {
+    MDNS.addService("http", "tcp", 80);
+    Serial.println("[mdns] joignable sous http://nas-power.local/");
+  }
   configTzTime(TZ_INFO, "pool.ntp.org", "time.nist.gov", "time.google.com");
 
   registerRoutes();
@@ -534,6 +561,7 @@ void setup() {
 
   // état initial du PC
   pcState = checkPc() ? PC_ON : PC_OFF;
+  registerWithPc();
 }
 
 void loop() {
@@ -552,6 +580,10 @@ void loop() {
     if (bootPhase == BOOT_NONE) pcState = up ? PC_ON : PC_OFF;
     tickBootSequence(up);
     digitalWrite(LED_PIN, up ? HIGH : LOW);
+    // l'IP a changé (bail DHCP renouvelé autrement) -> on la re-annonce
+    if (String(pcUrl) != DEFAULT_PC_URL && lastRegisteredIP != WiFi.localIP().toString()) {
+      registerWithPc();
+    }
   }
   tickWakeSchedule();
 }

@@ -43,8 +43,11 @@ Le script est **idempotent** (relançable sans perte) et s'occupe de tout :
 - **un seul mot de passe admin partout** : le même sert pour l'interface NAS et
   pour l'arrêt forcé de l'ESP32. Vous pouvez l'imposer avec
   `--admin-pass VOTREPASS`, sinon il est généré aléatoirement ;
-- **IP statique ESP32** : par défaut `192.168.1.4` (modifiable avec
-  `--esp-ip IP`) ; le serveur est configuré pour lui parler à cette adresse ;
+- **adresse ESP32 automatique** : l'ESP32 se connecte en DHCP et se fait
+  connaître sous le nom **`nas-power.local`** (mDNS) — vous n'avez **aucune IP à
+  connaître** (ni celle de la box, ni une IP libre). Elle annonce aussi son IP
+  au serveur, qui met ses réglages à jour tout seul. Option `--esp-ip IP`
+  disponible si vous préférez une IP fixe ;
 - installe le démarrage automatique sysVinit (`/etc/init.d/nas-server`) et
   lance le serveur.
 
@@ -74,10 +77,11 @@ règlent dans la page **Admin → Réglages** (bouton « Synchroniser l'ESP32 »
 pousser la configuration vers la carte).
 
 > **Provisionnement automatique** : au démarrage, le serveur envoie tout seul à
-> l'ESP32 (à son IP statique) son URL, le jeton partagé et le mot de passe
+> l'ESP32 (via `nas-power.local`) son URL, le jeton partagé et le mot de passe
 > admin. Une carte d'usine (jeton `change-moi-jeton-secret`) est acceptée une
-> fois pour ce premier appairage. Vous n'avez donc **rien à saisir côté
-> ESP32** à part le WiFi.
+> fois pour ce premier appairage. En retour, l'ESP32 annonce son adresse au
+> serveur (`/esp32/register`) : si son IP DHCP change, les réglages suivent
+> tout seuls. Vous n'avez donc **rien à saisir côté ESP32** à part le WiFi.
 
 ## Étape 2 — Câbler l'ESP32
 
@@ -94,8 +98,9 @@ pio run -t upload && pio device monitor
 ```
 
 Rien à modifier dans `include/config.h` : l'IP du NAS et le jeton sont envoyés
-automatiquement par le serveur (provisionnement). L'IP statique de l'ESP32 est
-déjà `192.168.1.4` par défaut (passerelle `192.168.1.1`).
+automatiquement par le serveur (provisionnement), et l'adresse de l'ESP32 est
+automatique (DHCP + mDNS `nas-power.local`). Pas besoin de connaître l'adresse
+de la box ni de choisir une IP libre.
 
 > Pas d'IDE ? `pio ci src/main.cpp` ou l'extension Arduino IDE 2 avec l'URL de
 > carte ESP32 fonctionnent aussi. Le portail intégré permet de corriger
@@ -160,7 +165,8 @@ déjà `192.168.1.4` par défaut (passerelle `192.168.1.1`).
 - **Après « Enregistré », l'AP NAS-Power disparaît** : c'est **normal** — l'ESP32
   quitte son propre AP pour rejoindre votre box (écriture vérifiée dans la
   mémoire, message avec le SSID enregistré). Il devient alors joignable sur son
-  IP statique (http://192.168.1.4). **S'il revient en mode portail**, c'est que
+  son adresse (http://nas-power.local, ou son IP). **S'il revient en mode
+  portail**, c'est que
   la connexion au WiFi a échoué (SSID ou mot de passe erroné) : la page du
   portail affiche désormais la raison et les valeurs enregistrées, avec la
   liste des réseaux détectés pour éviter les fautes de frappe.

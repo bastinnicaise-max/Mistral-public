@@ -25,6 +25,31 @@ def esp32_admin_pass():
     return app_settings.get("esp32_admin_pass") or ""
 
 
+def _resolve_esp(base):
+    """Resolve a http://nas-power.local base to its IP (avahi fallback)."""
+    import socket
+    import subprocess
+    m = base.split("//", 1)
+    if len(m) != 2 or not m[1].endswith(".local"):
+        return base
+    host = m[1].split("/", 1)[0]
+    try:
+        infos = socket.getaddrinfo(host, None, socket.AF_INET)
+        ip = infos[0][4][0]
+        return base.replace(host, ip, 1)
+    except OSError:
+        pass
+    try:
+        out = subprocess.run(["/usr/bin/avahi-resolve", "-n", host],
+                             capture_output=True, timeout=5).stdout.decode()
+        ip = out.split()[-1] if out.strip() else ""
+        if ip:
+            return base.replace(host, ip, 1)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return base
+
+
 def server_url():
     """URL du serveur NAS vue depuis le réseau local."""
     import socket
@@ -65,16 +90,17 @@ def provision_esp():
     ap = esp32_admin_pass()
     if ap:
         payload["adminpass"] = ap
-    if _esp_request("/api/provision", payload, timeout=5):
+    if _esp_request("/api/provision", payload, timeout=5, base=_resolve_esp(base)):
         return True, "URL, jeton et mot de passe admin envoyés à l'ESP32"
-    if _esp_request("/api/provision", payload, timeout=5, token=DEFAULT_ESP_TOKEN):
+    if _esp_request("/api/provision", payload, timeout=5, token=DEFAULT_ESP_TOKEN,
+                    base=_resolve_esp(base)):
         return True, "ESP32 neuf configuré automatiquement (jeton d'usine accepté)"
     return False, "ESP32 injoignable sur %s (vérifiez qu'il est allumé et son IP)" % base
 
 
-def _esp_request(path, payload=None, timeout=4, token=None):
+def _esp_request(path, payload=None, timeout=4, token=None, base=None):
     """POST JSON to the ESP32. Returns True on success, False otherwise."""
-    base = esp32_url()
+    base = base or _resolve_esp(esp32_url())
     if not base:
         return False
     url = base + path
