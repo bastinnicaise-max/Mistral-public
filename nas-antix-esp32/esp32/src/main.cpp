@@ -55,6 +55,7 @@ int wakeHour = DEFAULT_WAKE_HOUR, wakeMin = DEFAULT_WAKE_MIN;
 
 int pcTasksRunning = 0, pcTasksWaiting = 0;
 uint32_t lastMdnsTry = 0;
+int lastPcHttp = 0;   // code HTTP du dernier contact avec le PC (0 = injoignable)
 
 // ---------------- relais ----------------
 
@@ -150,7 +151,9 @@ bool checkPc() {
   http.begin(url);
   http.addHeader("X-ESP-Token", pcToken);
   bool up = false;
-  if (http.GET() == 200) {
+  int code = http.GET();
+  lastPcHttp = code;
+  if (code == 200) {
     String body = http.getString();
     up = body.indexOf("\"ok\":true") >= 0 || body.indexOf("\"ok\": true") >= 0;
     if (up) {
@@ -161,6 +164,7 @@ bool checkPc() {
     }
   }
   http.end();
+  if (!up) Serial.printf("[pc] ping echoue : HTTP %d (403 = jeton refuse)\n", code);
   return up;
 }
 
@@ -479,7 +483,8 @@ async function poll(){
     boot.classList.remove("hidden"); if(timer){clearInterval(timer); timer=null;} }
   else { s.textContent="⚫ Le PC est éteint"; s.style.color="#9aa2b5";
     boot.classList.remove("hidden");
-    document.getElementById("tasks").textContent="";
+    document.getElementById("tasks").textContent = d.pc_http==403 ?
+      "⚠️ Le PC répond mais refuse le jeton : cliquez « Synchroniser l'ESP32 » dans l'admin du NAS." : "";
     if(timer){clearInterval(timer); timer=null;} }
 }
 async function boot(){
@@ -548,6 +553,7 @@ void handleStatus() {
                  pcState == PC_ERROR ? "error" : "off") + "\"," +
                 "\"tasks_running\":" + pcTasksRunning + "," +
                 "\"tasks_waiting\":" + pcTasksWaiting + "," +
+                "\"pc_http\":" + lastPcHttp + "," +
                 "\"wake_enabled\":" + (wakeEnabled ? "true" : "false") + "," +
                 "\"wake_hour\":" + wakeHour + ",\"wake_min\":" + wakeMin + "}";
   server.send(200, "application/json", json);
@@ -595,7 +601,10 @@ void registerRoutes() {
   });
   server.on("/api/provision", HTTP_POST, []() {
     String tok = server.header("X-ESP-Token");
-    if (tok != pcToken && tok != DEFAULT_PC_TOKEN) {
+    // accepté avec : le jeton courant, le jeton d'usine (carte neuve), ou le
+    // mot de passe admin commun (réappariement si les jetons se désalignent)
+    bool auth = (tok == pcToken) || (tok == DEFAULT_PC_TOKEN) || checkAdminPass();
+    if (!auth) {
       server.send(403, "application/json", "{\"ok\":false}");
       return;
     }

@@ -81,8 +81,6 @@ def provision_esp():
     if not base:
         return False, "adresse de l'ESP32 non configurée (réglages admin)"
     token = esp32_token()
-    if not token:
-        return False, "jeton ESP32 non configuré (réglages admin)"
     url = server_url()
     if not url:
         return False, "URL du serveur introuvable (pas de réseau ?)"
@@ -90,15 +88,20 @@ def provision_esp():
     ap = esp32_admin_pass()
     if ap:
         payload["adminpass"] = ap
-    if _esp_request("/api/provision", payload, timeout=5, base=_resolve_esp(base)):
+    resolved = _resolve_esp(base)
+    if token and _esp_request("/api/provision", payload, timeout=5, base=resolved):
         return True, "URL, jeton et mot de passe admin envoyés à l'ESP32"
-    if _esp_request("/api/provision", payload, timeout=5, token=DEFAULT_ESP_TOKEN,
-                    base=_resolve_esp(base)):
+    if token and _esp_request("/api/provision", payload, timeout=5,
+                              token=DEFAULT_ESP_TOKEN, base=resolved):
         return True, "ESP32 neuf configuré automatiquement (jeton d'usine accepté)"
+    if ap and _esp_request("/api/provision", payload, timeout=5, token="",
+                           admin_pass=ap, base=resolved):
+        return True, "ESP32 réapparié via le mot de passe admin commun"
     return False, "ESP32 injoignable sur %s (vérifiez qu'il est allumé et son IP)" % base
 
 
-def _esp_request(path, payload=None, timeout=4, token=None, base=None):
+def _esp_request(path, payload=None, timeout=4, token=None, base=None,
+                 admin_pass=None):
     """POST JSON to the ESP32. Returns True on success, False otherwise."""
     base = base or _resolve_esp(esp32_url())
     if not base:
@@ -106,6 +109,8 @@ def _esp_request(path, payload=None, timeout=4, token=None, base=None):
     url = base + path
     data = None
     headers = {"X-ESP-Token": token if token is not None else esp32_token()}
+    if admin_pass:
+        headers["X-Admin-Pass"] = admin_pass
     if payload is not None:
         import json
         data = json.dumps(payload).encode()
