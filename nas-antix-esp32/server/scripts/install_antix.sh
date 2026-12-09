@@ -70,6 +70,7 @@ if [ "${UNINSTALL:-0}" = "1" ]; then
   systemctl disable --now nas-server 2>/dev/null || true
   rm -f /etc/systemd/system/nas-server.service
   rm -f /etc/sudoers.d/nas-poweroff
+  rm -f /etc/avahi/services/nas-server.service
   echo "Service arrêté et supprimé."
   echo "Pour tout supprimer y compris les données : rm -rf '$APP_DIR' '$ETC_DIR' '$DATA_ROOT'"
   exit 0
@@ -217,6 +218,21 @@ fi
 
 step "9/9 ESP32 : mot de passe unique + adresse + provisionnement"
 PORT="$(python3 -c 'import json;print(json.load(open("/etc/nas-server/config.json"))["port"])' 2>/dev/null || echo 8000)"
+mkdir -p /etc/avahi/services
+cat > /etc/avahi/services/nas-server.service <<EOF
+<?xml version="1.0" standalone='no'?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<service-group>
+  <name replace-wildcards="yes">NAS Server on %h</name>
+  <service>
+    <type>_nas-server._tcp</type>
+    <port>$PORT</port>
+  </service>
+</service-group>
+EOF
+chmod 644 /etc/avahi/services/nas-server.service
+systemctl restart avahi-daemon 2>/dev/null || service avahi-daemon restart 2>/dev/null || true
+echo "  service mDNS « _nas-server._tcp » publié sur le port $PORT : l'ESP32 découvre l'adresse du NAS tout seul, sans jamais la connaître."
 ESP_CFG="$(EXPLICIT="$ADMIN_PASS_EXPLICIT" FRESH="$CFG_STATE" ADMIN_PASS="$ADMIN_PASS" ESP_TOKEN="$ESP_TOKEN" ESP_IP="$ESP_IP" NAS_IP="${IP:-}" PORT="$PORT" python3 <<'PY'
 import sys, os, json
 sys.path.insert(0, "/opt/nas-server")

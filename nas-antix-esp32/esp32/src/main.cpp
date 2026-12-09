@@ -54,6 +54,7 @@ bool wakeEnabled = false;
 int wakeHour = DEFAULT_WAKE_HOUR, wakeMin = DEFAULT_WAKE_MIN;
 
 int pcTasksRunning = 0, pcTasksWaiting = 0;
+uint32_t lastMdnsTry = 0;
 
 // ---------------- relais ----------------
 
@@ -172,6 +173,34 @@ void askPcShutdown(bool force) {
   http.addHeader("X-ESP-Token", pcToken);
   http.POST("");
   http.end();
+}
+
+// ---------------- découverte du serveur NAS (mDNS) ----------------
+
+// Le PC annonce un service mDNS « _nas-server._tcp » (fichier avahi statique
+// posé par l'installateur). L'ESP32 n'a donc BESOIN de connaître l'adresse
+// du PC ni à la compilation ni au provisionnement : il la découvre lui-même.
+bool discoverPcViaMdns() {
+  Serial.println("[mdns] recherche du serveur NAS sur le réseau (_nas-server._tcp)...");
+  int n = MDNS.queryService("nas-server", "tcp");
+  for (int i = 0; i < n; i++) {
+    IPAddress ip = MDNS.IP(i);
+    int port = MDNS.port(i);
+    if (ip == IPAddress(0, 0, 0, 0) || !port) continue;
+    String url = "http://" + ip.toString() + ":" + String(port);
+    if (url != String(pcUrl)) {
+      strlcpy(pcUrl, url.c_str(), sizeof(pcUrl));
+      if (!saveConfig()) Serial.println("[mdns] ERREUR : écriture NVS impossible");
+      lastRegisteredIP = "";   // force une re-annonce au nouveau serveur
+      Serial.printf("[mdns] serveur NAS trouvé : %s (enregistré)\n", pcUrl);
+    } else {
+      Serial.printf("[mdns] serveur NAS trouvé : %s (déjà connu)\n", pcUrl);
+    }
+    return true;
+  }
+  Serial.println("[mdns] aucun serveur NAS annoncé sur le réseau (la tour doit avoir "
+                 "avahi + /etc/avahi/services/nas-server.service)");
+  return false;
 }
 
 // ---------------- séquence de démarrage ----------------
@@ -659,8 +688,13 @@ void setup() {
   server.collectHeaders(kHeaders, 2);
   server.begin();
 
-  // état initial du PC
+  // état initial du PC ; s'il est injoignable, on cherche son adresse
+  // par mDNS (le PC n'a pas l'IP d'usine supposée dans config.h)
   pcState = checkPc() ? PC_ON : PC_OFF;
+  if (pcState == PC_OFF) {
+    lastMdnsTry = millis();
+    if (discoverPcViaMdns()) pcState = checkPc() ? PC_ON : PC_OFF;
+  }
   registerWithPc();
 }
 
@@ -677,6 +711,12 @@ void loop() {
   if (WiFi.status() == WL_CONNECTED && now - lastPoll >= PC_POLL_MS) {
     lastPoll = now;
     bool up = checkPc();
+    if (!up && pcState != PC_ON && now - lastMdnsTry >= 60000UL) {
+      // PC injoignable depuis un moment : peut-être que son IP a changé
+      // (DHCP) -> on relance la découverte mDNS toutes les 60 s
+      lastMdnsTry = now;
+      if (discoverPcViaMdns()) up = checkPc();
+    }
     if (bootPhase == BOOT_NONE) pcState = up ? PC_ON : PC_OFF;
     tickBootSequence(up);
     digitalWrite(LED_PIN, up ? HIGH : LOW);
