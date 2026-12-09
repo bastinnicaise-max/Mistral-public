@@ -11,6 +11,7 @@ from . import taskrunner
 POWEROFF_CMD = "/sbin/poweroff"
 SUDO = "/usr/bin/sudo"
 DEFAULT_ESP_TOKEN = "change-moi-jeton-secret"
+MDNS_DEFAULT = "http://nas-power.local"
 
 
 def esp32_url():
@@ -93,16 +94,33 @@ def provision_esp():
     ap = esp32_admin_pass()
     if ap:
         payload["adminpass"] = ap
-    resolved = _resolve_esp(base)
-    if token and _esp_request("/api/provision", payload, timeout=5, base=resolved):
-        return True, "URL, jeton et mot de passe admin envoyés à l'ESP32"
-    if token and _esp_request("/api/provision", payload, timeout=5,
-                              token=DEFAULT_ESP_TOKEN, base=resolved):
-        return True, "ESP32 neuf configuré automatiquement (jeton d'usine accepté)"
-    if ap and _esp_request("/api/provision", payload, timeout=5, token="",
-                           admin_pass=ap, base=resolved):
-        return True, "ESP32 réapparié via le mot de passe admin commun"
-    return False, "ESP32 injoignable sur %s (vérifiez qu'il est allumé et son IP)" % base
+
+    def _try(cand):
+        if token and _esp_request("/api/provision", payload, timeout=5, base=cand):
+            return True, "URL, jeton et mot de passe admin envoyés à l'ESP32"
+        if token and _esp_request("/api/provision", payload, timeout=5,
+                                  token=DEFAULT_ESP_TOKEN, base=cand):
+            return True, "ESP32 neuf configuré automatiquement (jeton d'usine accepté)"
+        if ap and _esp_request("/api/provision", payload, timeout=5, token="",
+                               admin_pass=ap, base=cand):
+            return True, "ESP32 réapparié via le mot de passe admin commun"
+        return False, ""
+
+    # URL configurée d'abord ; si elle est morte (vieille IP statique alors
+    # que l'ESP32 est en DHCP), secours automatique sur le nom mDNS, et le
+    # réglage est corrigé pour les fois suivantes
+    candidates = [_resolve_esp(base)]
+    if base.rstrip("/") != MDNS_DEFAULT and candidates[0].rstrip("/") != MDNS_DEFAULT:
+        candidates.append(MDNS_DEFAULT)
+    for cand in candidates:
+        ok, note = _try(cand)
+        if ok:
+            if cand == MDNS_DEFAULT and base.rstrip("/") != MDNS_DEFAULT:
+                app_settings.set("esp32_url", MDNS_DEFAULT)
+                db.log_activity(None, "esp_sync",
+                                "URL ESP32 injoignable (%s) -> réglage corrigé sur %s" % (base, MDNS_DEFAULT))
+            return True, note
+    return False, "ESP32 injoignable sur %s (vérifiez qu'il est allumé et son IP)" % candidates[0]
 
 
 def _esp_request(path, payload=None, timeout=4, token=None, base=None,
