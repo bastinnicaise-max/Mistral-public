@@ -1,0 +1,196 @@
+import os
+import subprocess
+import time
+import urllib.error
+import urllib.request
+
+from . import config, db
+from . import settings as app_settings
+from . import taskrunner
+
+POWEROFF_CMD = "/sbin/poweroff"
+SUDO = "/usr/bin/sudo"
+DEFAULT_ESP_TOKEN = "change-moi-jeton-secret"
+
+
+def esp32_url():
+    return (app_settings.get("esp32_url") or "").rstrip("/")
+
+
+def esp32_token():
+    return app_settings.get("esp32_token") or ""
+
+
+def esp32_admin_pass():
+    return app_settings.get("esp32_admin_pass") or ""
+
+
+def server_url():
+    """URL du serveur NAS vue depuis le réseau local."""
+    import socket
+    override = (config.get("public_url") or "").rstrip("/")
+    if override:
+        return override
+    port = config.get("port") or 8000
+    ip = ""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+    except OSError:
+        try:
+            ip = socket.gethostbyname(socket.gethostname())
+        except OSError:
+            ip = ""
+    if not ip or ip.startswith("127."):
+        return ""
+    return "http://%s:%s" % (ip, port)
+
+
+def provision_esp():
+    """Push our URL, token and admin password into the ESP32 (auto setup).
+    Returns (ok, note). A factory-fresh ESP32 still holds the default token,
+    which is accepted once for the first provisioning."""
+    base = esp32_url()
+    if not base:
+        return False, "adresse de l'ESP32 non configurée (réglages admin)"
+    token = esp32_token()
+    if not token:
+        return False, "jeton ESP32 non configuré (réglages admin)"
+    url = server_url()
+    if not url:
+        return False, "URL du serveur introuvable (pas de réseau ?)"
+    payload = {"pcurl": url, "token": token}
+    ap = esp32_admin_pass()
+    if ap:
+        payload["adminpass"] = ap
+    if _esp_request("/api/provision", payload, timeout=5):
+        return True, "URL, jeton et mot de passe admin envoyés à l'ESP32"
+    if _esp_request("/api/provision", payload, timeout=5, token=DEFAULT_ESP_TOKEN):
+        return True, "ESP32 neuf configuré automatiquement (jeton d'usine accepté)"
+    return False, "ESP32 injoignable sur %s (vérifiez qu'il est allumé et son IP)" % base
+
+
+def _esp_request(path, payload=None, timeout=4, token=None):
+    """POST JSON to the ESP32. Returns True on success, False otherwise."""
+    base = esp32_url()
+    if not base:
+        return False
+    url = base + path
+    data = None
+    headers = {"X-ESP-Token": token if token is not None else esp32_token()}
+    if payload is not None:
+        import json
+        data = json.dumps(payload).encode()
+        headers["Content-Type"] = "application/json"
+    try:
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return 200 <= resp.status < 300
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+
+
+def schedule_wake(hour, minute):
+    """Tell the ESP32 to power the PC on at hour:minute (stored in NVS)."""
+    ok = _esp_request("/api/wake", {"enabled": True, "hour": hour, "minute": minute})
+    db.log_activity(None, "wake_schedule", "ESP32 wake %02d:%02d -> %s" % (hour, minute, ok))
+    return ok
+
+
+def clear_wake():
+    return _esp_request("/api/wake", {"enabled": False})
+
+
+def esp32_shutdown_request():
+    """Ask the ESP32 to request a graceful shutdown from the PC (round trip)."""
+    return _esp_request("/api/request_shutdown")
+
+
+def _do_poweroff(reason):
+    last = float(app_settings.get("poweroff_sent", 0) or 0)
+    if time.time() - last < 120:
+        return
+    app_settings.set("poweroff_sent", time.time())
+    db.log_activity(None, "poweroff", reason)
+    try:
+        subprocess.Popen([SUDO, POWEROFF_CMD])
+    except FileNotFoundError:
+        os.system("sudo %s" % POWEROFF_CMD)
+
+
+def shutdown_for_night(reason="fin de fenetre de travail"):
+    """Schedule 7h wake if tasks are waiting, then power off."""
+    pending = db.q1(
+        "SELECT COUNT(*) AS n FROM tasks WHERE (status='paused' OR "
+        "(status='pending' AND message != 'Libérez de l''espace pour continuer'))"
+    )
+    if pending and pending["n"] > 0:
+        schedule_wake(app_settings.get_int("window_start", 7), 0)
+    _do_poweroff(reason)
+
+
+def shutdown_now(reason="arret demande"):
+    _do_poweroff(reason)
+
+
+def _tick():
+    """Watchdog loop body, runs every ~20 s."""
+    now = time.time()
+    lt = time.localtime(now)
+    hour = lt.tm_hour + lt.tm_min / 60.0
+    w_start = app_settings.get_float("window_start", 7)
+    w_end = app_settings.get_float("window_end", 18)
+    inactivity = app_settings.get_int("inactivity_minutes", 30) * 60
+    last_activity = float(app_settings.get("last_activity", 0) or 0)
+    idle = now - last_activity if last_activity else 0
+
+    running = db.q1(
+        "SELECT COUNT(*) AS n FROM tasks WHERE status='running'"
+    )["n"]
+    # les tâches « hors file » (quota utilisateur dépassé) ne retiennent pas
+    # le PC allumé : elles attendent une action de l'utilisateur
+    pending = db.q1(
+        "SELECT COUNT(*) AS n FROM tasks WHERE status='pending' "
+        "AND message != 'Libérez de l''espace pour continuer'"
+    )["n"]
+    paused = db.q1(
+        "SELECT COUNT(*) AS n FROM tasks WHERE status='paused'"
+    )["n"]
+
+    # Graceful shutdown requested by the ESP32 (or admin): finish active work first.
+    if app_settings.get("esp_shutdown_request") == "1":
+        if running == 0 and pending == 0:
+            app_settings.set("esp_shutdown_request", 0)
+            if paused > 0:
+                schedule_wake(w_start, 0)
+            _do_poweroff("arret gracieux demande (ESP32/admin)")
+        return
+
+    outside = hour >= w_end or hour < w_start
+    if outside:
+        if running > 0:
+            taskrunner.pause_all()
+            return
+        # Rule: no user activity for the last 30 min before window end
+        # -> power off as soon as tasks are paused. Generic inactivity rule too.
+        window_end_ts = time.mktime(
+            (lt.tm_year, lt.tm_mon, lt.tm_mday, int(w_end), int((w_end % 1) * 60), 0, 0, 0, -1)
+        )
+        idle_30min_before_end = last_activity and last_activity <= window_end_ts - 1800
+        if idle_30min_before_end or idle >= inactivity:
+            shutdown_for_night()
+    else:
+        if running == 0 and pending == 0 and idle >= inactivity:
+            shutdown_for_night("inactivite")
+
+
+def watchdog_loop():
+    import traceback
+    while True:
+        time.sleep(20)
+        try:
+            _tick()
+        except Exception:
+            traceback.print_exc()

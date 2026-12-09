@@ -1,0 +1,165 @@
+{% extends "base.html" %}
+{% block title %}Mon NAS — {{ user.username }}{% endblock %}
+{% block body %}
+<header class="topbar">
+  <div class="brand">🖥️ Mon NAS</div>
+  <nav>
+    <button data-view="files" class="tab active">📁 Fichiers</button>
+    <button data-view="gallery" class="tab">🖼️ Galerie</button>
+    <button data-view="links" class="tab">⬇️ Liens</button>
+    <button data-view="tasks" class="tab">⚙️ Tâches</button>
+    <button data-view="favorites" class="tab">⭐ Favoris</button>
+    <button data-view="trash" class="tab">🗑️ Corbeille</button>
+    {% if user.is_admin %}<a class="tab" href="/admin">👑 Admin</a>{% endif %}
+  </nav>
+  <div class="right">
+    <button id="bell" title="Notifications">🔔<span id="bellCount" class="badge hidden">0</span></button>
+    <span id="quotaLabel" class="muted"></span>
+    <a href="/logout" class="muted">Déconnexion ({{ user.username }})</a>
+  </div>
+</header>
+
+<div id="notifPanel" class="panel hidden"></div>
+
+<main>
+  <!-- FICHIERS -->
+  <section id="view-files">
+    <div class="toolbar">
+      <button id="btnUpload">⬆️ Ajouter des fichiers</button>
+      <button id="btnMkdir">📁 Nouveau dossier</button>
+      <button id="btnZip">🗜️ Dossier (.zip)</button>
+      <button id="btnZipSel" class="hidden">⬇️ Télécharger la sélection (<span id="selCount">0</span>)</button>
+      <button id="btnDelSel" class="hidden danger">🗑️ Corbeille sélection</button>
+      <input id="searchBox" placeholder="🔍 Rechercher…">
+      <input type="file" id="fileInput" multiple class="hidden">
+    </div>
+    <div id="breadcrumb" class="crumbs"></div>
+    <div id="progressArea" class="hidden"></div>
+    <details id="suggBox" class="suggbox">
+      <summary>💡 Suggestions pour libérer de l'espace <button id="btnSuggRefresh" onclick="event.preventDefault(); loadSuggestions(true)">Analyser</button></summary>
+      <div id="suggList"><span class="muted">Cliquez sur « Analyser ».</span></div>
+    </details>
+    <table class="filelist">
+      <thead><tr><th></th><th></th><th>Nom</th><th>Taille</th><th>Modifié</th><th>Actions</th></tr></thead>
+      <tbody id="fileRows"></tbody>
+    </table>
+    <div id="emptyMsg" class="muted center hidden">Dossier vide.</div>
+  </section>
+
+  <!-- GALERIE -->
+  <section id="view-gallery" class="hidden">
+    <div class="toolbar">
+      <button data-kind="photo" class="gkind active">📷 Photos</button>
+      <button data-kind="video" class="gkind">🎬 Vidéos</button>
+      <button data-kind="audio" class="gkind">🎵 Audio</button>
+    </div>
+    <div id="galleryGrid" class="grid"></div>
+  </section>
+
+  <!-- LIENS YT-DLP -->
+  <section id="view-links" class="hidden">
+    <div class="stack linkform">
+      <label>Liens à télécharger (un par ligne — YouTube, etc.)
+        <textarea id="dlUrls" rows="4" placeholder="https://www.youtube.com/watch?v=…"></textarea>
+      </label>
+      <div class="row">
+        <label>Dossier de destination <input id="dlDir" value="Téléchargements"></label>
+        <label>Qualité
+          <select id="dlQuality">
+            <option value="best">La meilleure</option>
+            <option value="1080">≤ 1080p</option>
+            <option value="720" selected>≤ 720p</option>
+            <option value="480">≤ 480p</option>
+            <option value="audio">Audio seul (mp3)</option>
+          </select>
+        </label>
+        <label><input type="checkbox" id="dlCompress" onchange="document.getElementById('dlCompressOpts').classList.toggle('hidden', !this.checked)">
+          Compresser chaque vidéo après son téléchargement</label>
+      </div>
+      <div id="dlCompressOpts" class="hidden row">
+        <label>Format <select id="dlCfmt"><option>mp4</option><option>mkv</option><option>webm</option></select></label>
+        <label>Largeur <input id="dlCscale" type="number" placeholder="0 = inchangée"></label>
+        <label>CRF <input id="dlCcrf" type="number" value="26"></label>
+        <span class="muted">Le fichier téléchargé n'est remplacé que si la version compressée est plus petite.</span>
+      </div>
+      <div class="row">
+        <button id="btnDlAdd">➕ Ajouter et mettre en file</button>
+        <span id="dlInfo" class="muted"></span>
+      </div>
+    </div>
+    <table class="filelist">
+      <thead><tr><th>Titre / URL</th><th>Statut</th><th>Taille</th><th>Détail</th><th></th></tr></thead>
+      <tbody id="dlRows"></tbody>
+    </table>
+    <p class="muted">Un téléchargement et une conversion tournent en parallèle ; les téléchargements suivants attendent la fin des compressions demandées. Si votre quota passe en négatif, les tâches qui grossissent sortent de la file (« Libérez de l'espace pour continuer ») et les autres continuent ; seul un disque physique presque plein met tout en attente.</p>
+  </section>
+
+  <!-- FAVORIS -->
+  <section id="view-favorites" class="hidden">
+    <table class="filelist">
+      <thead><tr><th></th><th>Nom</th><th>Taille</th><th>Modifié</th><th>Actions</th></tr></thead>
+      <tbody id="favRows"></tbody>
+    </table>
+    <div id="favEmpty" class="muted center hidden">Aucun favori — cliquez sur ☆ dans la liste des fichiers.</div>
+  </section>
+
+  <!-- TACHES -->
+  <section id="view-tasks" class="hidden">
+    <div id="windowInfo" class="muted"></div>
+    <table class="filelist">
+      <thead><tr><th>#</th><th>Fichier</th><th>Type</th><th>Statut</th><th>Position</th><th>Restant (est.)</th><th>Fin prévue</th><th>Progression</th><th>Message</th><th></th></tr></thead>
+      <tbody id="taskRows"></tbody>
+    </table>
+    <p class="muted">Estimations basées sur la vitesse ffmpeg mesurée en direct et la vitesse du téléchargement en cours ; hors fenêtre de travail (pause nocturne), la fin prévue est recalculée avec la reprise à 7 h.</p>
+  </section>
+
+  <!-- CORBEILLE -->
+  <section id="view-trash" class="hidden">
+    <div class="toolbar">
+      <button id="btnEmptyTrash" class="danger">🗑️ Vider la corbeille</button>
+      <span id="trashInfo" class="muted"></span>
+    </div>
+    <table class="filelist">
+      <thead><tr><th>Nom d'origine</th><th>Taille</th><th>Supprimé le</th><th>Purge auto</th><th>Actions</th></tr></thead>
+      <tbody id="trashRows"></tbody>
+    </table>
+    <p class="muted">Le contenu de la corbeille compte dans votre quota et sera supprimé automatiquement après le délai indiqué.</p>
+  </section>
+</main>
+
+<!-- MODALE TACHE (conversion etc.) -->
+<div id="taskModal" class="modal hidden">
+  <div class="modal-card">
+    <h3 id="taskModalTitle">Transformer le fichier</h3>
+    <div id="taskModalBody"></div>
+    <div class="modal-actions">
+      <button class="ghost" onclick="closeModal('taskModal')">Annuler</button>
+      <button id="taskSubmit">Lancer la tâche</button>
+    </div>
+  </div>
+</div>
+
+<!-- VISIONNEUSE -->
+<div id="viewer" class="modal hidden">
+  <div class="viewer-bar">
+    <span id="viewerName"></span>
+    <button class="ghost" onclick="closeViewer()">✕ Fermer</button>
+  </div>
+  <div id="viewerContent"></div>
+</div>
+
+<!-- NOTIFICATIONS TOAST -->
+<div id="toasts"></div>
+
+<div class="modal hidden" id="promptModal">
+  <div class="modal-card">
+    <h3 id="promptTitle"></h3>
+    <input id="promptInput">
+    <div class="modal-actions">
+      <button class="ghost" onclick="closeModal('promptModal')">Annuler</button>
+      <button id="promptOk">OK</button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block script %}<script src="/static/app.js"></script>{% endblock %}
