@@ -82,6 +82,12 @@ pousser la configuration vers la carte).
 > fois pour ce premier appairage. En retour, l'ESP32 annonce son adresse au
 > serveur (`/esp32/register`) : si son IP DHCP change, les réglages suivent
 > tout seuls. Vous n'avez donc **rien à saisir côté ESP32** à part le WiFi.
+>
+> **Découverte dans l'autre sens aussi** : l'installateur publie un service
+> mDNS `_nas-server._tcp` (`/etc/avahi/services/nas-server.service`). L'ESP32
+> découvre lui-même l'adresse du NAS après sa connexion WiFi, et la recherche
+> à nouveau toutes les 60 s s'il ne répond plus (par exemple IP changée par
+> la box). Aucune adresse à connaître, dans aucun des deux sens.
 
 ## Étape 2 — Câbler l'ESP32
 

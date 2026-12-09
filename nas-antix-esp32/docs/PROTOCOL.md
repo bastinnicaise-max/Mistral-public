@@ -56,6 +56,23 @@ l'ESP32 à son IP statique. Une carte neuve (jeton d'usine
 `change-moi-jeton-secret`) accepte ce premier envoi ; ensuite seul le vrai jeton
 fonctionne. Tout est persisté en NVS.
 
+## Découverte du serveur NAS par l'ESP32 (mDNS, sens inverse)
+
+Le PC publie un service mDNS **`_nas-server._tcp`** (fichier statique
+`/etc/avahi/services/nas-server.service` posé par l'installateur, avec le port
+du serveur). Après connexion au WiFi, puis toutes les 60 s tant que le PC est
+injoignable, l'ESP32 interroge ce service et enregistre lui-même
+`http://<ip-du-pc>:<port>` comme `pcurl` en NVS.
+
+Ainsi **aucune adresse à connaître, dans aucun des deux sens** :
+
+- ESP32 → PC : découverte `_nas-server._tcp` (si le PC change d'IP en DHCP,
+  l'ESP32 la retrouve seul) ;
+- PC → ESP32 : nom `nas-power.local` résolu par avahi, mis à jour par
+  l'annonce `/esp32/register` de l'ESP32 ;
+- en secours : provisionnement (URL + jeton + mot de passe admin) poussé par
+  le PC.
+
 ## Séquence de démarrage (machine à états ESP32)
 
 ```
