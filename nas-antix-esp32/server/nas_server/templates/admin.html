@@ -35,9 +35,9 @@
           <input name="window_end" type="number" min="1" max="24"></label>
         <label>URL de l'ESP32 (http://nas-power.local — automatique ; ou son IP)
           <input name="esp32_url" placeholder="http://nas-power.local"></label>
-        <label>Jeton partagé ESP32
-          <input name="esp32_token" placeholder="jeton"></label>
-        <label>Mot de passe admin ESP32 (laisser identique au compte admin du NAS)
+        <label>Jeton partagé ESP32 (laisser vide = inchangé)
+          <input name="esp32_token" placeholder="jeton (généré automatiquement)"></label>
+        <label>Mot de passe admin ESP32 — identique au compte admin du NAS (vide = inchangé)
           <input name="esp32_admin_pass" placeholder="mot de passe"></label>
         <button type="button" id="btnEspSync">🔄 Synchroniser l'ESP32 (envoyer URL + jeton + mot de passe)</button>
         <div id="espSyncMsg" class="muted"></div>

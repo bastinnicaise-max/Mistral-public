@@ -81,6 +81,11 @@ def provision_esp():
     if not base:
         return False, "adresse de l'ESP32 non configurée (réglages admin)"
     token = esp32_token()
+    if not token:
+        # auto-réparation : un jeton absent/effacé est régénéré ici même,
+        # la synchronisation reste possible sans repasser par les réglages
+        token = os.urandom(16).hex()
+        app_settings.set("esp32_token", token)
     url = server_url()
     if not url:
         return False, "URL du serveur introuvable (pas de réseau ?)"
