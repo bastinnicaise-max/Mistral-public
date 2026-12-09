@@ -128,6 +128,11 @@ de la box ni de choisir une IP libre.
 5. **Terminal admin** : `💻 Ouvrir le terminal` donne un vrai bash sur la tour
    (un `sudo` y demande le mot de passe normalement). Le bouton `🧩 Mettre à
    jour le système` y lance `sudo apt-get update && sudo apt-get upgrade -y`.
+   Le mot de passe demandé (« Mot de passe de nas ») est celui du compte Linux
+   du serveur : l'installateur l'aligne sur le mot de passe admin de
+   l'interface. Si vous changez le mot de passe admin dans l'interface,
+   relancez l'installateur (ou `echo "nas:NOUVEAU" | sudo chpasswd`) pour
+   réaligner.
 6. **🧪 Test complet** : vérifie communication ESP32, ffmpeg, disque, base,
    puis **redémarre réellement le NAS via le relais** (~2 min
    d'indisponibilité). Il attend que la file de tâches soit vide avant de

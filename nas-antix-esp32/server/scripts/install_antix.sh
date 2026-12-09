@@ -193,7 +193,11 @@ CFG_STATE="$(printf '%s\n' "$GEN" | sed -n 3p)"
 chmod 640 "$ETC_DIR/config.json"
 chown root:"$NAS_USER" "$ETC_DIR/config.json"
 
-step "6/9 Droit d'extinction sans mot de passe (sudoers)"
+step "6/9 Mot de passe du compte de service + sudoers"
+echo "nas:$ADMIN_PASS" | chpasswd || die "impossible de définir le mot de passe de $NAS_USER"
+echo "  le compte Linux « $NAS_USER » a le MÊME mot de passe que l'admin :"
+echo "  quand sudo demande « Mot de passe de $NAS_USER » (terminal admin),"
+echo "  tapez le mot de passe admin de l'interface NAS."
 install -m 440 "$SRC_DIR/sudoers.d-nas-poweroff" /etc/sudoers.d/nas-poweroff
 visudo -c >/dev/null && echo "  sudoers valide."
 
@@ -270,6 +274,8 @@ echo " Installation terminée — 4 étapes et c'est prêt"
 echo
 echo "  MOT DE PASSE ADMIN UNIQUE : admin / $ADMIN_PASS"
 echo "  -> il sert à la fois pour l'interface NAS et pour l'arrêt forcé ESP32."
+echo "  -> il sert AUSSI de mot de passe Linux du compte « nas » : quand le"
+echo "     terminal admin demande « Mot de passe de nas », tapez celui-ci."
 echo "     Notez-le : il ne sera plus affiché."
 echo "     (déjà changé dans l'interface ? relancez avec --admin-pass pour réaligner)"
 echo
