@@ -86,19 +86,19 @@ def create_app(start_threads=True):
 
 
 def _esp_provision_loop():
-    """Push URL + token + admin password to the ESP32 until it accepts them."""
+    """Veille permanente : toutes les 60 s, contrôle de santé de l'ESP32 ;
+    si le ping échoue (carte éteinte, jeton désaligné après un reflash,
+    URL périmée), on re-provisionne URL + jeton + mot de passe admin."""
     import time
     from . import powerctl
     time.sleep(15)
-    first = True
     while True:
-        ok, note = powerctl.provision_esp()
-        if ok:
-            print("[nas] ESP32 configuré automatiquement : %s" % note)
-            return
-        if first:
-            print("[nas] provisionnement ESP32 en attente : %s" % note)
-            first = False
+        try:
+            if not powerctl.esp_healthy():
+                ok, note = powerctl.provision_esp()
+                print("[nas] ESP32 : %s" % note)
+        except Exception as exc:
+            print("[nas] veille ESP32 : %s" % exc)
         time.sleep(60)
 
 

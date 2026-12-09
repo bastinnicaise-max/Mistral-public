@@ -71,6 +71,8 @@
         <button id="btnPauseTasks">⏸️ Mettre les tâches en pause</button>
         <button id="btnResumeTasks">▶️ Reprendre</button>
         <button id="btnUpdateYtdlp">⬆️ Mettre à jour yt-dlp <span id="ytdlpVersion" class="muted"></span></button>
+        <button id="btnAptUpdate">🧩 Mettre à jour le système (apt update + upgrade)</button>
+        <button id="btnSelftest" class="danger">🧪 Test complet (redémarrage réel via le relais)</button>
       </div>
       <div id="adminPowerMsg" class="muted"></div>
     </div>
@@ -81,6 +83,16 @@
         <thead><tr><th>#</th><th>Utilisateur</th><th>Type</th><th>Statut</th><th>%</th></tr></thead>
         <tbody id="adminTaskRows"></tbody>
       </table>
+    </div>
+
+    <div class="card wide">
+      <h3>🖥️ Terminal (admin)</h3>
+      <div class="toolbar wrap">
+        <button id="btnTermOpen">💻 Ouvrir le terminal</button>
+        <span class="muted">Un « sudo » demande le mot de passe normalement, ici même.</span>
+      </div>
+      <pre id="termOut" class="termout hidden"></pre>
+      <input id="termIn" class="hidden" placeholder="Commande… (Entrée pour envoyer)">
     </div>
 
     <div class="card wide">

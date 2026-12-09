@@ -389,6 +389,18 @@ def recover_after_boot():
         if t["kind"] == "update":
             db.ex("UPDATE tasks SET status='pending', pid=0, message='' WHERE id=?", (t["id"],))
             continue
+        if t["kind"] == "selftest":
+            p2 = dict(p)
+            if p2.get("_phase") == "reboot":
+                # le PC a redémarré pendant le test : on garde la tâche en
+                # cours, le worker fera les vérifications post-redémarrage
+                db.ex("UPDATE tasks SET status='running', pid=0, progress=80, "
+                      "message='Vérifications après redémarrage…' WHERE id=?", (t["id"],))
+            else:
+                db.ex("UPDATE tasks SET status='done', progress=100, finished=?, "
+                      "message='Interrompu avant le redémarrage' WHERE id=?",
+                      (int(time.time()), t["id"]))
+            continue
         resumable = (t["kind"] in ("convert", "compress", "cut")
                      and p.get("media_kind") == "video" and dur > 0
                      and 3 <= prog < 97)
@@ -565,7 +577,7 @@ def _task_gate(task):
       qui remplacent l'original, car le staging écrit un fichier complet).
     """
     kind = task["kind"]
-    if kind == "update":
+    if kind in ("update", "selftest"):
         return None
     p = task["params"] if isinstance(task["params"], dict) else json.loads(task["params"])
     if disk_free_bytes() < disk_margin():
@@ -599,13 +611,27 @@ def _worker_tick():
     if paused_flag:
         pause_all()
         return
+    if app_settings.get("reboot_pending") == "1":
+        # un test complet est en route : on ne démarre RIEN d'autre
+        st = db.q1("SELECT * FROM tasks WHERE kind='selftest' AND status='running'")
+        if st:
+            p = st["params"] if isinstance(st["params"], dict) else json.loads(st["params"])
+            if p.get("_phase") == "reboot":
+                _finish_selftest(st)
+            return
+        app_settings.set("reboot_pending", "0")   # drapeau orphelin
+        return
     if not in_window():
         pause_all()
-        # la mise à jour des modules est prioritaire : elle passe même hors fenêtre
-        upd = db.q1("SELECT * FROM tasks WHERE status='pending' AND kind='update' ORDER BY "
-                    "priority DESC, id LIMIT 1")
-        if upd:
-            _start_update(upd)
+        # la mise à jour des modules et le test complet sont prioritaires :
+        # ils passent même hors fenêtre
+        prio = db.q1("SELECT * FROM tasks WHERE status='pending' AND kind IN ('update','selftest') "
+                     "ORDER BY priority DESC, id LIMIT 1")
+        if prio:
+            if prio["kind"] == "update":
+                _start_update(prio)
+            else:
+                _start_selftest(prio)
         return
     resume_all()
     pend = db.q("SELECT * FROM tasks WHERE status='pending' ORDER BY priority DESC, id")
@@ -640,6 +666,9 @@ def _worker_tick():
             return
         if task["kind"] == "update":
             _start_update(task)
+            return
+        if task["kind"] == "selftest":
+            _start_selftest(task)
             return
         if not FFMPEG:
             db.ex("UPDATE tasks SET status='failed', message='ffmpeg absent', finished=? WHERE id=?",
@@ -971,6 +1000,118 @@ def _start_update(task):
     db.ex("UPDATE tasks SET status='done', progress=100, message=?, finished=? WHERE id=?",
           (msg, now, task["id"]))
     db.notify(task["user_id"], "Mise à jour terminée : %s" % msg, kind="success")
+
+
+# --- test complet : communication ESP32 + redémarrage via le relais --------
+
+def _selftest_cancelled(task_id):
+    t2 = db.q1("SELECT status FROM tasks WHERE id=?", (task_id,))
+    return not t2 or t2["status"] != "running"
+
+
+def _start_selftest(task):
+    """Tâche prioritaire : vérifie les outils, la communication ESP32, puis —
+    SEULEMENT quand aucune autre tâche n'est en cours ou en file — arme un
+    démarrage différé sur l'ESP32 et éteint proprement le PC. Après le
+    redémarrage (relais), le worker vérifie que tout est revenu."""
+    from . import powerctl   # import local : powerctl importe ce module
+    p = task["params"] if isinstance(task["params"], dict) else json.loads(task["params"])
+    if p.get("_phase") == "reboot":
+        _finish_selftest(task)
+        return
+    now = int(time.time())
+    db.ex("UPDATE tasks SET status='running', pid=-1, started=?, progress=5, "
+          "message='Test : outils et disque…' WHERE id=?", (now, task["id"]))
+    init_tools()
+    checks = []
+    checks.append(("ffmpeg", bool(FFMPEG)))
+    checks.append(("yt-dlp", bool(YTDLP)))
+    checks.append(("disque (marge respectée)", disk_free_bytes() > disk_margin()))
+    try:
+        db.q1("SELECT COUNT(*) AS n FROM users")["n"]
+        checks.append(("base de données", True))
+    except Exception:
+        checks.append(("base de données", False))
+    db.ex("UPDATE tasks SET progress=25, message='Test : communication ESP32…' WHERE id=?",
+          (task["id"],))
+    comm = powerctl.esp_healthy()
+    if not comm:
+        powerctl.provision_esp()
+        comm = powerctl.esp_healthy()
+    checks.append(("communication ESP32 (ping + jeton)", comm))
+    summary = " ; ".join("%s %s" % ("✓" if ok else "✗", name) for name, ok in checks)
+    bad = [name for name, ok in checks if not ok]
+    if bad:
+        app_settings.set("reboot_pending", "0")
+        db.ex("UPDATE tasks SET status='failed', progress=0, finished=?, "
+              "message=? WHERE id=?", (now, "Échec : " + summary, task["id"]))
+        db.notify(task["user_id"],
+                  "Test complet échoué avant redémarrage : %s." % summary, kind="error")
+        return
+    db.ex("UPDATE tasks SET progress=40, message=? WHERE id=?",
+          ("Tests locaux OK (%s). Attente de la fin des autres tâches…" % summary, task["id"]))
+    # le redémarrage tuerait les tâches en cours : on n'y va que file vide
+    app_settings.set("reboot_pending", "1")
+    while True:
+        if _selftest_cancelled(task["id"]):
+            app_settings.set("reboot_pending", "0")
+            return
+        n = db.q1("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('running','pending') "
+                  "AND id != ?", (task["id"],))["n"]
+        if n == 0:
+            break
+        db.ex("UPDATE tasks SET message='Test : attente de la fin des autres tâches "
+              "(%d en cours ou en file)…' WHERE id=?" % n, (task["id"],))
+        time.sleep(5)
+    if _selftest_cancelled(task["id"]):
+        app_settings.set("reboot_pending", "0")
+        return
+    db.ex("UPDATE tasks SET progress=55, message='Test : armement du démarrage "
+          "relais sur l'ESP32…' WHERE id=?", (task["id"],))
+    if not powerctl._esp_request("/api/boot_delay", {"delay": 45}, timeout=8):
+        app_settings.set("reboot_pending", "0")
+        db.ex("UPDATE tasks SET status='failed', progress=0, finished=?, "
+              "message='Impossible d'armer le démarrage relais (ESP32 injoignable)' "
+              "WHERE id=?", (int(time.time()), task["id"]))
+        db.notify(task["user_id"], "Test complet échoué : ESP32 injoignable pour "
+                  "armer le redémarrage.", kind="error")
+        return
+    p2 = dict(p)
+    p2["_phase"] = "reboot"
+    db.ex("UPDATE tasks SET progress=60, params=?, message='Redémarrage : extinction "
+          "propre, puis appui relais automatique par l'ESP32 (retour dans ~2 min)…' "
+          "WHERE id=?", (json.dumps(p2), task["id"]))
+    db.notify(task["user_id"], "Test complet : le NAS redémarre maintenant "
+              "(extinction propre puis rallumage par le relais).")
+    time.sleep(2)
+    powerctl._do_poweroff("test complet : redémarrage via le relais")
+
+
+def _finish_selftest(task):
+    """Après le redémarrage : vérifier que tout est revenu, conclure le test."""
+    from . import powerctl
+    app_settings.set("reboot_pending", "0")
+    now = int(time.time())
+    init_tools()
+    comm = powerctl.esp_healthy()
+    ffmpeg_ok = bool(FFMPEG)
+    disk_ok = disk_free_bytes() > disk_margin()
+    parts = ["communication ESP32 %s" % ("✓" if comm else "✗"),
+             "ffmpeg %s" % ("✓" if ffmpeg_ok else "✗"),
+             "disque %s" % ("✓" if disk_ok else "✗"),
+             "redémarrage relais ✓"]
+    summary = " ; ".join(parts)
+    if comm and ffmpeg_ok and disk_ok:
+        db.ex("UPDATE tasks SET status='done', progress=100, finished=?, message=? "
+              "WHERE id=?", (now, "Test complet réussi : " + summary, task["id"]))
+        db.notify(task["user_id"], "Test complet réussi après redémarrage : %s." % summary,
+                  kind="success")
+    else:
+        db.ex("UPDATE tasks SET status='failed', progress=0, finished=?, message=? "
+              "WHERE id=?", (now, "Test complet échoué après redémarrage : " + summary,
+                             task["id"]))
+        db.notify(task["user_id"], "Test complet échoué après redémarrage : %s." % summary,
+                  kind="error")
 
 
 # --- maintenance : purge automatique de la corbeille -----------------------

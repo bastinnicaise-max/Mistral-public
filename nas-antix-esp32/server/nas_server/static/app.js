@@ -341,41 +341,97 @@ async function askShare(name) {
   toast("Lien : " + url, "success", 12000);
 }
 
-/* ---------- upload ---------- */
+/* ---------- upload (dock de progression en bas à droite) ---------- */
+function newUploadId() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+}
+
+function postForm(url, fd, onprog) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", url);
+    xhr.responseType = "json";
+    xhr.upload.onprogress = (e) => { if (onprog && e.lengthComputable) onprog(e.loaded, e.total); };
+    xhr.onload = () => {
+      if (xhr.status === 401) { location.href = "/login"; reject(new Error("unauthorized")); return; }
+      const data = xhr.response || {};
+      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+      else reject(new Error(data.message || data.error || ("Erreur " + xhr.status)));
+    };
+    xhr.onerror = () => reject(new Error("connexion interrompue"));
+    xhr.send(fd);
+  });
+}
+
+function upRow(name) {
+  const row = document.createElement("div");
+  row.className = "uprow";
+  row.innerHTML = `<div class="upname" title="${name}"></div>
+    <div class="upmeta"><span class="upst">en attente…</span></div>
+    <div class="progressline"><div style="width:0"></div></div>`;
+  row.querySelector(".upname").textContent = name;
+  $("#upRows").appendChild(row);
+  $("#uploadDock").classList.remove("hidden");
+  return row;
+}
+
 async function uploadFiles(files) {
   if (ME.remaining_bytes <= 0) { toast("Quota dépassé : upload impossible.", "error"); return; }
-  const area = $("#progressArea");
-  area.classList.remove("hidden");
-  area.innerHTML = "";
-  for (const file of files) {
-    const line = document.createElement("div");
-    line.innerHTML = `${file.name} — <span>0%</span> <div class="progressline"><div style="width:0"></div></div>`;
-    area.appendChild(line);
-    const bar = line.querySelector(".progressline > div"), pct = line.querySelector("span");
+  const list = Array.from(files);
+  if (!list.length) return;
+  for (const file of list) {
+    const row = upRow(file.name);
+    const st = row.querySelector(".upst");
+    const bar = row.querySelector(".progressline > div");
     try {
-      const uploadId = crypto.randomUUID();
+      const uploadId = newUploadId();
       const CHUNK = 4 * 1024 * 1024;
-      for (let offset = 0; offset < file.size; offset += CHUNK) {
-        const blob = file.slice(offset, offset + CHUNK);
+      const total = file.size || 1;
+      const send = (offset, blob) => {
+        let lastT = 0, lastB = 0;
         const fd = new FormData();
         fd.append("upload_id", uploadId);
         fd.append("offset", offset);
         fd.append("blob", blob);
-        await api("/api/upload_chunk", { method: "POST", body: fd });
-        const done = Math.min(offset + CHUNK, file.size);
-        pct.textContent = Math.round(done / file.size * 100) + "%";
-        bar.style.width = (done / file.size * 100) + "%";
+        return postForm("/api/upload_chunk", fd, (loaded, t) => {
+          const done = offset + loaded;
+          const pct = Math.min(100, Math.round(done / total * 100));
+          bar.style.width = pct + "%";
+          const now = Date.now();
+          if (loaded > 0 && now - lastT > 500) {
+            const bps = lastB ? (loaded - lastB) * 1000 / (now - lastT) : 0;
+            lastT = now; lastB = loaded;
+            if (bps > 0) {
+              const eta = fmtDur((total - done) / bps * 1000);
+              st.textContent = pct + "% — " + fmtSize(bps) + "/s — reste " + eta;
+            } else st.textContent = pct + "%";
+          }
+        });
+      };
+      if (file.size === 0) {
+        await send(0, file.slice(0, 0));
+      } else {
+        for (let offset = 0; offset < file.size; offset += CHUNK) {
+          await send(offset, file.slice(offset, Math.min(offset + CHUNK, file.size)));
+        }
       }
+      st.textContent = "finalisation…";
       const fd = new FormData();
       fd.append("upload_id", uploadId);
       fd.append("dir", CWD);
       fd.append("name", file.name);
-      const res = await api("/api/upload_finalize", { method: "POST", body: fd });
+      const res = await postForm("/api/upload_finalize", fd);
       ME.remaining_bytes = res.remaining_bytes;
-    } catch (e) { /* toast déjà affiché */ }
-    line.remove();
+      bar.style.width = "100%";
+      st.textContent = "✓ importé";
+      row.classList.add("upok");
+      setTimeout(() => { row.remove(); if (!$("#upRows").children.length) $("#uploadDock").classList.add("hidden"); }, 4000);
+    } catch (e) {
+      st.textContent = "✗ " + (e.message || "échec");
+      row.classList.add("upfail");
+      toast("Import échoué pour « " + file.name + " » : " + (e.message || "erreur"), "error", 9000);
+    }
   }
-  area.classList.add("hidden");
   renderQuota();
   loadTree();
 }
@@ -701,6 +757,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   });
   on("#btnDlAdd", "onclick", addLinks);
+  on("#upClose", "onclick", () => { $("#upRows").innerHTML = ""; $("#uploadDock").classList.add("hidden"); });
   try {
     ME = await api("/api/me");
     renderQuota();

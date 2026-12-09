@@ -56,6 +56,10 @@ int wakeHour = DEFAULT_WAKE_HOUR, wakeMin = DEFAULT_WAKE_MIN;
 int pcTasksRunning = 0, pcTasksWaiting = 0;
 uint32_t lastMdnsTry = 0;
 int lastPcHttp = 0;   // code HTTP du dernier contact avec le PC (0 = injoignable)
+// démarrage différé armé par le serveur (test du relais) : quand l'heure
+// vient, on n'appuie QUE si le PC est bien éteint (jamais sur un PC allumé)
+bool bootDelayArmed = false;
+uint32_t bootDelayAt = 0;
 
 // ---------------- relais ----------------
 
@@ -442,6 +446,8 @@ button.danger{border-color:#ff5d5d;color:#ff5d5d}
 input{width:100%;padding:8px;margin:4px 0}
 .hidden{display:none}
 a{color:#4f8cff}
+.spin{display:inline-block;width:16px;height:16px;border:3px solid #ffb020;border-top-color:transparent;border-radius:50%;animation:sp 1s linear infinite;vertical-align:-3px;margin-right:6px}
+@keyframes sp{to{transform:rotate(360deg)}}
 </style></head><body>
 <h1>🖥️ NAS-Power</h1>
 <div class="card">
@@ -449,7 +455,6 @@ a{color:#4f8cff}
   <div class="muted" id="tasks"></div>
   <button id="btnGo" class="hidden" onclick="location.href='%PCURL%'">➡️ Ouvrir le NAS</button>
   <button id="btnBoot" class="hidden" onclick="boot()">⚡ Allumer le PC (~1 min)</button>
-  <button id="btnShutdown" class="hidden" onclick="shutdown()">⏹️ Demander l'arrêt (termine les tâches)</button>
   <button id="btnCancel" class="hidden" onclick="location.reload()">🔄 Actualiser</button>
   <div id="msg" class="muted"></div>
 </div>
@@ -460,21 +465,26 @@ a{color:#4f8cff}
   <div class="muted">Réveil programmé : <span id="wake"></span></div>
 </div>
 <script>
-let st="unknown", timer=null, waitStart=0;
+let st="unknown", timer=null, waitStart=0, redirected=false;
 const PCURL="%PCURL%";
 async function poll(){
   const r=await fetch("/api/status"); const d=await r.json(); st=d.pc;
   const s=document.getElementById("state");
+  // PC déjà allumé : redirection immédiate vers le NAS, sans question
+  // (#stay dans l'URL pour garder la page de contrôle ouverte)
+  if(st=="on" && !redirected && location.hash!=="#stay" && PCURL && !PCURL.startsWith("http://192.168.1.60")){
+    redirected=true; location.replace(PCURL); return;
+  }
   const boot=document.getElementById("btnBoot"), go=document.getElementById("btnGo"),
-        sd=document.getElementById("btnShutdown"), ca=document.getElementById("btnCancel");
+        ca=document.getElementById("btnCancel");
   boot.classList.add("hidden"); go.classList.add("hidden");
-  sd.classList.add("hidden"); ca.classList.add("hidden");
+  ca.classList.add("hidden");
   document.getElementById("wake").textContent = d.wake_enabled ? ("tous les jours à "+d.wake_hour+"h"+String(d.wake_min).padStart(2,"0")) : "désactivé";
   if(st=="on"){ s.textContent="🟢 Le PC est allumé"; s.style.color="#3ecf7a";
-    go.classList.remove("hidden"); sd.classList.remove("hidden");
+    go.classList.remove("hidden");
     document.getElementById("tasks").textContent = d.tasks_running+" tâche(s) en cours, "+d.tasks_waiting+" en attente";
     if(timer){clearInterval(timer); timer=null;} }
-  else if(st=="booting"){ s.textContent="🟠 Démarrage en cours…"; s.style.color="#ffb020";
+  else if(st=="booting"){ s.innerHTML='<span class="spin"></span> Démarrage en cours…'; s.style.color="#ffb020";
     ca.classList.remove("hidden");
     document.getElementById("tasks").textContent="Attente du serveur… (nouvel appui après 10 min, puis 5 min)";
     if(!timer) timer=setInterval(poll,3000); }
@@ -490,10 +500,6 @@ async function poll(){
 async function boot(){
   document.getElementById("msg").textContent="Appui sur le bouton… le PC démarre.";
   await fetch("/api/boot",{method:"POST"}); poll(); if(!timer) timer=setInterval(poll,3000);
-}
-async function shutdown(){
-  document.getElementById("msg").textContent="Demande envoyée : le serveur finira ses tâches puis s'éteindra.";
-  await fetch("/api/shutdown",{method:"POST"});
 }
 async function forceOff(){
   const p=document.getElementById("pwd").value;
@@ -571,6 +577,17 @@ void registerRoutes() {
     if (pcState == PC_ON) { server.send(200, "application/json", "{\"ok\":true,\"note\":\"deja allume\"}"); return; }
     bootPhase = BOOT_NONE; pcState = PC_OFF;   // réinitialise une éventuelle erreur
     startBootSequence();
+    server.send(200, "application/json", "{\"ok\":true}");
+  });
+  server.on("/api/boot_delay", HTTP_POST, []() {
+    if (!checkEspToken()) { server.send(403, "application/json", "{\"ok\":false}"); return; }
+    String body = server.hasArg("plain") ? server.arg("plain") : String("");
+    long delay_s = jsonArg(body, "delay").toInt();
+    if (delay_s < 5) delay_s = 5;
+    if (delay_s > 3600) delay_s = 3600;
+    bootDelayArmed = true;
+    bootDelayAt = millis() + (uint32_t)delay_s * 1000UL;
+    Serial.printf("[boot] demarrage differe arme : appui dans %ld s (seulement si le PC est eteint)\n", delay_s);
     server.send(200, "application/json", "{\"ok\":true}");
   });
   server.on("/api/shutdown", HTTP_POST, []() {
@@ -728,6 +745,18 @@ void loop() {
     }
     if (bootPhase == BOOT_NONE) pcState = up ? PC_ON : PC_OFF;
     tickBootSequence(up);
+    if (bootDelayArmed && now >= bootDelayAt) {
+      if (!up && bootPhase == BOOT_NONE && pcState != PC_ON) {
+        bootDelayArmed = false;
+        Serial.println("[boot] demarrage differe : appui relais");
+        startBootSequence();
+      } else if (now >= bootDelayAt + 120000UL) {
+        // le PC est encore allumé 2 min après l'heure prévue : l'extinction
+        // a échoué, on n'appuie JAMAIS le bouton sur un PC en marche
+        bootDelayArmed = false;
+        Serial.println("[boot] demarrage differe annule (PC encore allume)");
+      }
+    }
     digitalWrite(LED_PIN, up ? HIGH : LOW);
     // l'IP a changé (bail DHCP renouvelé autrement) -> on la re-annonce
     if (String(pcUrl) != DEFAULT_PC_URL && lastRegisteredIP != WiFi.localIP().toString()) {

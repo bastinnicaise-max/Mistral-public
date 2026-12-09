@@ -102,7 +102,30 @@ progress { width: 160px; }
 .progressline { background: var(--line); height: 8px; border-radius: 4px; width: 160px; overflow: hidden; }
 .progressline > div { background: var(--accent); height: 100%; }
 
+#uploadDock {
+  position: fixed; right: 16px; bottom: 16px; z-index: 900;
+  width: 300px; max-width: calc(100vw - 32px);
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.35); padding: 10px 12px;
+  max-height: 45vh; overflow-y: auto;
+}
+.uphead { display: flex; justify-content: space-between; align-items: center; font-weight: 600; margin-bottom: 6px; }
+.uphead button { background: none; border: none; cursor: pointer; color: var(--muted, #999); font-size: 14px; }
+.uprow { padding: 6px 0; border-top: 1px solid var(--line); }
+.uprow:first-child { border-top: none; }
+.upname { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.upmeta { font-size: 12px; color: var(--muted, #999); margin: 2px 0; }
+.uprow .progressline { width: 100%; }
+.uprow.upok .upst { color: var(--ok, #4caf50); }
+.uprow.upfail .upst { color: var(--danger, #e53935); }
+
 .admin-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.termout {
+  background: #111; color: #d4d4d4; font-family: monospace; font-size: 13px;
+  height: 320px; overflow-y: auto; white-space: pre-wrap; word-break: break-all;
+  border-radius: 8px; padding: 10px; margin: 8px 0;
+}
+#termIn { width: 100%; font-family: monospace; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
 .card.wide { grid-column: 1 / -1; }
 .card h3 { margin-top: 0; }
