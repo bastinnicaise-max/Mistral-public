@@ -142,8 +142,10 @@ de la box ni de choisir une IP libre.
    Code → Download ZIP) ou laissez le serveur le télécharger depuis GitHub.
    Le serveur dézippe, supprime le zip, vérifie le code, lance
    l'installation (LibreOffice inclus), redémarre (~2-5 min), puis reflashe
-   l'ESP32 s'il est branché en USB (platformio doit être installé pour
-   l'utilisateur `nas`).
+   l'ESP32 s'il est branché en USB. L'installateur installe PlatformIO tout
+   seul (étape 6b) ; sur un système 32 bits, si le téléchargement des
+   chaînes d'outils ESP32 échoue, le flash est sauté sans bloquer la mise à
+   jour (flashez alors depuis un autre PC, une seule fois).
 
 ## Comportements automatiques
 

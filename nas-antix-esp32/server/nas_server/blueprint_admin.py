@@ -270,10 +270,19 @@ def sysupdate_status():
     _need_admin()
     import shutil as _shutil
     import glob as _glob
+    import subprocess as _subprocess
+    import sys as _sys
     ports = sorted(p for pat in ("/dev/ttyACM*", "/dev/ttyUSB*") for p in _glob.glob(pat))
+    pio_ok = bool(_shutil.which("pio") or _shutil.which("platformio"))
+    if not pio_ok:
+        try:
+            pio_ok = _subprocess.run([_sys.executable, "-m", "platformio", "--version"],
+                                     capture_output=True, timeout=30).returncode == 0
+        except Exception:
+            pio_ok = False
     return jsonify({
         "last": app_settings.get("sysupdate_last") or "",
-        "pio": bool(_shutil.which("pio") or _shutil.which("platformio")),
+        "pio": pio_ok,
         "usb": bool(ports),
         "usb_port": ports[0] if ports else "",
         "running": bool(_sysupdate_dup()),
