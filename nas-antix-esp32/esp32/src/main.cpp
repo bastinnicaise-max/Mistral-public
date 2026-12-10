@@ -66,6 +66,8 @@ uint32_t lastMdnsTry = 0;
 int lastPcHttp = 0;   // code HTTP du dernier contact avec le PC (0 = injoignable)
 bool otaAuthed = false;   // jeton validé au début d'un transfert OTA
 bool maintenance = false; // mode maintenance (posé par le NAS) : pas d'allumage
+bool updating = false;      // mise à jour logicielle en cours (posé par le NAS)
+uint32_t updatingUntil = 0; // garde-fou : l'état retombe tout seul (30 min)
 // démarrage différé armé par le serveur (test du relais) : quand l'heure
 // vient, on n'appuie QUE si le PC est bien éteint (jamais sur un PC allumé)
 bool bootDelayArmed = false;
@@ -557,6 +559,13 @@ async function poll(){
   else if(st=="error"){ s.textContent="🔴 Échec du démarrage"; s.style.color="#ff5d5d";
     document.getElementById("msg").textContent="Le PC n'a pas répondu. Il a été forcé à l'extinction. Vous pouvez réessayer.";
     boot.classList.remove("hidden"); if(timer){clearInterval(timer); timer=null;} }
+  else if(d.updating){
+    // mise à jour logicielle : bouton grisé, message dédié
+    s.textContent="⏳ Mise à jour du NAS en cours — veuillez patienter"; s.style.color="#ffb020";
+    boot.disabled=true; boot.textContent="⏳ Mise à jour en cours — veuillez patienter";
+    boot.classList.remove("hidden");
+    document.getElementById("tasks").textContent="Le serveur installe une nouvelle version. Cette page redeviendra normale dans quelques minutes.";
+    if(timer){clearInterval(timer); timer=null;} }
   else if(d.maintenance){
     // maintenance (test complet, mise à jour ou admin) : bouton grisé
     s.textContent="🛠️ Maintenance en cours — réessayez plus tard"; s.style.color="#ffb020";
@@ -641,6 +650,7 @@ void handleStatus() {
                 "\"boot_try\":" + (bootPhase == BOOT_WAIT2 ? 2 : 1) + "," +
                 "\"wake_enabled\":" + (wakeEnabled ? "true" : "false") + "," +
                 "\"maintenance\":" + (maintenance ? "true" : "false") + "," +
+                "\"updating\":" + (updating ? "true" : "false") + "," +
                 "\"wake_hour\":" + wakeHour + ",\"wake_min\":" + wakeMin + "}";
   server.send(200, "application/json", json);
 }
@@ -654,9 +664,10 @@ void registerRoutes() {
   server.on("/favicon.ico", HTTP_GET, []() { server.send(204, "text/plain", ""); });
   server.on("/api/status", HTTP_GET, handleStatus);
   server.on("/api/boot", HTTP_POST, []() {
-    if (maintenance) {
+    if (maintenance || updating) {
       server.send(503, "application/json",
-                  "{\"ok\":false,\"error\":\"maintenance\"}");
+                  String("{\"ok\":false,\"error\":\"") +
+                  (updating ? "updating" : "maintenance") + "\"}");
       return;
     }
     if (pcState == PC_ON) { server.send(200, "application/json", "{\"ok\":true,\"note\":\"deja allume\"}"); return; }
@@ -672,6 +683,18 @@ void registerRoutes() {
     String body = server.hasArg("plain") ? server.arg("plain") : String("");
     maintenance = (jsonArg(body, "enabled") == "true");
     Serial.printf("[maintenance] %s\n", maintenance ? "ON" : "OFF");
+    server.send(200, "application/json", "{\"ok\":true}");
+  });
+  // Mise à jour logicielle (posé par le NAS pendant l'installation) : la
+  // page affiche « Mise à jour en cours » et refuse d'allumer le PC.
+  server.on("/api/update", HTTP_POST, []() {
+    if (!checkEspToken()) { server.send(403, "application/json", "{\"ok\":false}"); return; }
+    String body = server.hasArg("plain") ? server.arg("plain") : String("");
+    updating = (jsonArg(body, "on") == "true");
+    // garde-fou : si le serveur plante avant de retirer l'état, il retombe
+    // tout seul au bout de 30 min (une installation dure ~2-5 min)
+    updatingUntil = updating ? millis() + 30UL * 60UL * 1000UL : 0;
+    Serial.printf("[update] %s\n", updating ? "ON" : "OFF");
     server.send(200, "application/json", "{\"ok\":true}");
   });
   server.on("/api/boot_delay", HTTP_POST, []() {
@@ -856,6 +879,12 @@ void setup() {
 void loop() {
   server.handleClient();
   uint32_t now = millis();
+
+  // garde-fou état « Mise à jour » : retombe tout seul après le délai
+  if (updating && updatingUntil && now >= updatingUntil) {
+    updating = false;
+    Serial.println("[update] OFF (timeout garde-fou)");
+  }
 
   if (portalMode) {
     // clignotement lent = mode portail (AP en attente de configuration)

@@ -35,6 +35,40 @@ def set_maintenance(on, push=True):
     return ok
 
 
+def update_mode_enabled():
+    return app_settings.get("esp_update") == "1"
+
+
+def set_update_mode(on, push=True):
+    """État « Mise à jour » sur l'ESP32 (firmware récent) : sa page affiche
+    « Mise à jour en cours » et refuse d'allumer le PC pendant l'installation.
+    Vieux firmware (pas de /api/update) : on retombe sur la maintenance, qui
+    grise aussi le bouton."""
+    app_settings.set("esp_update", "1" if on else "0")
+    if not push:
+        return True
+    ok = _esp_request("/api/update", {"on": bool(on)}, timeout=6)
+    if not ok and on:
+        _esp_request("/api/maintenance", {"enabled": True}, timeout=6)
+    db.log_activity(None, "maintenance", "état mise à jour %s (push ESP32 : %s)"
+                    % ("ON" if on else "OFF", "ok" if ok else "secours maintenance"))
+    return ok
+
+
+def esp_url_clients():
+    """URL ESP32 à donner aux navigateurs : IP résolue de préférence, car
+    tous les clients ne savent pas résoudre le mDNS « .local » (Android,
+    Windows sans Bonjour) — sinon la redirection d'extinction atterrit sur
+    « impossible de se connecter ». La dernière IP connue est gardée en
+    réserve si la résolution échoue un instant."""
+    base = esp32_url() or MDNS_DEFAULT
+    resolved = _resolve_esp(base)
+    if resolved and resolved != base:
+        app_settings.set("esp_ip_resolved", resolved)
+        return resolved
+    return app_settings.get("esp_ip_resolved") or base
+
+
 def esp32_token():
     return app_settings.get("esp32_token") or ""
 

@@ -368,6 +368,11 @@ def recover_after_boot():
     partiellement encodées, la partie encodée est conservée : elle devient
     « partie 1 », la suite est réencodée à partir de l'offset, puis les deux
     parties sont concaténées (flux copié, sans perte supplémentaire)."""
+    # Le serveur tourne à nouveau : aucune extinction n'est plus « en cours ».
+    # Sans ce reset, /api/hb répondait shutdown:true encore 5 min après le
+    # boot → les navigateurs repartaient vers l'ESP32, qui les renvoyait vers
+    # le NAS (PC allumé) → boucle de redirection jusqu'à expiration du délai.
+    app_settings.set("poweroff_sent", "0")
     for t in db.q("SELECT * FROM tasks WHERE status IN ('running','paused')"):
         p = t["params"] if isinstance(t["params"], dict) else json.loads(t["params"])
         dst = t["dst"] or ""
@@ -640,6 +645,16 @@ def _worker_tick():
             return
         app_settings.set("reboot_pending", "0")   # drapeau orphelin
         return
+    # mise a jour logicielle : apres le reboot (sudo reboot), la tache est
+    # restee en running avec pid=0 (recover_after_boot) ; AVANT ce correctif
+    # personne ne la re-dispatchait (le worker ne regarde que les pending) :
+    # l'OTA ne partait jamais et l'ESP32 restait bloque en maintenance.
+    st2 = db.q1("SELECT * FROM tasks WHERE kind='sysupdate' AND status='running'")
+    if st2:
+        sp = st2["params"] if isinstance(st2["params"], dict) else json.loads(st2["params"])
+        if sp.get("_phase") == "restart":
+            _finish_sysupdate(st2)
+            return
     if not in_window():
         pause_all()
         # la mise à jour des modules et le test complet sont prioritaires :
@@ -1426,66 +1441,80 @@ def _start_sysupdate(task):
     if _sysupdate_cancelled(task["id"]):
         shutil.rmtree(stage, ignore_errors=True)
         return
+    # 1) ESP32 D'ABORD : OTA par WiFi tant que le serveur tourne encore (le
+    # firmware.bin compile par la CI GitHub est dans le zip)
+    db.ex("UPDATE tasks SET progress=55, message='Mise \u00e0 jour : ESP32 par OTA (WiFi)\u2026' "
+          "WHERE id=?", (task["id"],))
+    ota_note = _try_flash_esp32(stage)
+    if _sysupdate_cancelled(task["id"]):
+        shutil.rmtree(stage, ignore_errors=True)
+        return
+    # 2) état « Mise à jour » sur l'ESP32 : page dédiée, allumage refusé
+    #    (+ maintenance pour les vieux firmwares et la redirection web)
+    powerctl.set_update_mode(True)
+    powerctl.set_maintenance(True)
+    app_settings.set("poweroff_sent", str(time.time()))
     p2 = dict(p)
     p2["_phase"] = "restart"
-    db.ex("UPDATE tasks SET progress=60, params=?, message=? WHERE id=?",
-          (json.dumps(p2), "Installation : script d'installation (LibreOffice "
-           "inclus), puis redémarrage de l'ordinateur (~2-5 min)…", task["id"]))
+    p2["_ota_note"] = ota_note
+    db.ex("UPDATE tasks SET progress=70, params=?, message=? WHERE id=?",
+          (json.dumps(p2), "ESP32 : " + ota_note + " \u2014 Installation : script "
+           "d\u2019installation (LibreOffice inclus), puis red\u00e9marrage (~2-5 min)\u2026",
+           task["id"]))
     try:
         r = subprocess.run(["sudo", "-n", "/opt/nas-server/do-update.sh", stage],
                            capture_output=True, timeout=3600)
     except FileNotFoundError:
         # pas de sudo (environnement de test / installation manuelle) : on conclut ici
-        note = _try_flash_esp32(stage)
         shutil.rmtree(stage, ignore_errors=True)
+        powerctl.set_update_mode(False)
+        powerctl.set_maintenance(False)
         db.ex("UPDATE tasks SET status='done', progress=100, finished=?, message=? "
-              "WHERE id=?", (int(time.time()), "Mise à jour installée (sans sudo) ; " + note,
-                             task["id"]))
-        db.notify(task["user_id"], "Mise à jour installée. %s" % note, kind="success")
+              "WHERE id=?", (int(time.time()), "Mise \u00e0 jour install\u00e9e (sans sudo) ; "
+                             + ota_note, task["id"]))
+        db.notify(task["user_id"], "Mise \u00e0 jour install\u00e9e. %s" % ota_note, kind="success")
         return
     if r.returncode != 0:
         tail = (r.stderr or r.stdout or b"").decode("utf-8", "replace")[-250:]
         shutil.rmtree(stage, ignore_errors=True)
-        fail("installation échouée : %s" % (tail.strip() or "code %d" % r.returncode))
+        powerctl.set_update_mode(False)
+        powerctl.set_maintenance(False)
+        fail("installation \u00e9chou\u00e9e : %s" % (tail.strip() or "code %d" % r.returncode))
         return
-    # Installation terminée : on ne stoppe pas le serveur, on redémarre
-    # simplement l'ordinateur. Au boot, le nouveau code se lance et
-    # recover_after_boot conclut la tâche (phase _phase="restart").
-    db.ex("UPDATE tasks SET progress=75, message='Installation terminée : "
-          "redémarrage de l'ordinateur (sudo reboot)…' WHERE id=?", (task["id"],))
-    # maintenance + drapeau « extinction » : la page ESP32 affiche
-    # « Maintenance en cours » et les navigateurs ouverts sur le NAS sont
-    # redirigés vers l'ESP32 (heartbeat /api/hb).
-    powerctl.set_maintenance(True)
-    app_settings.set("poweroff_sent", str(time.time()))
+    # 3) Installation terminee : on ne stoppe pas le serveur, on redemarre
+    # simplement l'ordinateur. Au boot, le nouveau code se lance et le worker
+    # conclut la tache (phase _phase="restart").
+    db.ex("UPDATE tasks SET progress=85, message='Installation termin\u00e9e : "
+          "red\u00e9marrage de l\u2019ordinateur (sudo reboot)\u2026' WHERE id=?", (task["id"],))
     time.sleep(2)
     try:
         subprocess.run(["sudo", "-n", "reboot"], capture_output=True, timeout=60)
     except Exception:
         pass
-    # si on est encore là (sudo absent ou reboot refusé), on conclut quand même :
-    # le nouveau code est installé, il prendra effet au prochain redémarrage
+    # si on est encore la (sudo absent ou reboot refuse), on conclut quand meme :
+    # le nouveau code est installe, il prendra effet au prochain redemarrage
     time.sleep(3)
     _finish_sysupdate(task)
 
 
 def _finish_sysupdate(task):
-    """Après le redémarrage de l'ordinateur (sudo reboot) avec le nouveau code :
-    mise à jour ESP32 par OTA, nettoyage, conclusion."""
+    """Apres le redemarrage de l'ordinateur (sudo reboot) avec le nouveau
+    code : nettoyage, sortie de l'etat \u00ab Mise \u00e0 jour \u00bb et de la
+    maintenance, conclusion. L'ESP32 a DEJA ete mise a jour par OTA avant
+    l'installation (tant que le serveur tournait encore)."""
     from . import powerctl
     now = int(time.time())
+    p = task["params"] if isinstance(task["params"], dict) else json.loads(task["params"])
+    note = p.get("_ota_note") or "ESP32 deja a jour"
     stage = _stage_dir(task["id"])
-    db.ex("UPDATE tasks SET progress=85, message='Mise à jour : ESP32 par OTA "
-          "(WiFi)…' WHERE id=?", (task["id"],))
-    note = _try_flash_esp32(stage) if os.path.isdir(stage) \
-        else "dossier d'installation déjà nettoyé (flash sauté)"
     shutil.rmtree(stage, ignore_errors=True)
-    powerctl.set_maintenance(False)   # sortie de maintenance après l'OTA
+    powerctl.set_update_mode(False)
+    powerctl.set_maintenance(False)
     db.ex("UPDATE tasks SET status='done', progress=100, finished=?, message=? "
-          "WHERE id=?", (now, "Mise à jour installée ; " + note, task["id"]))
-    db.notify(task["user_id"], "Mise à jour du logiciel installée. %s" % note,
+          "WHERE id=?", (now, "Mise \u00e0 jour install\u00e9e ; ESP32 : " + note, task["id"]))
+    db.notify(task["user_id"], "Mise \u00e0 jour du logiciel install\u00e9e. ESP32 : %s" % note,
               kind="success")
-    app_settings.set("sysupdate_last", time.strftime("%d/%m/%Y %H:%M") + " — " + note)
+    app_settings.set("sysupdate_last", time.strftime("%d/%m/%Y %H:%M") + " \u2014 " + note)
 
 
 # --- maintenance : purge des taches terminees ------------------------------
