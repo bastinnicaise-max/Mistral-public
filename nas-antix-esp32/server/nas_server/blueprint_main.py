@@ -120,7 +120,7 @@ def heartbeat():
         "ok": bool(user),
         "maintenance": app_settings.get("maintenance") == "1",
         "shutdown": bool(po and now - po < 300),   # extinction lancée < 5 min
-        "esp_url": powerctl.esp32_url() or powerctl.MDNS_DEFAULT,
+        "esp_url": powerctl.esp_url_clients(),   # IP résolue : tous les clients ne font pas de mDNS
         "server_time": now,
     }
 

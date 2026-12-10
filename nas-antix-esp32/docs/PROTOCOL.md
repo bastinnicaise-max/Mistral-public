@@ -141,23 +141,28 @@ L'admin envoie le zip du dépôt (GitHub → Code → Download ZIP) via
 `POST /api/admin/sysupdate/fetch` (URL github.com/codeload.github.com, par
 défaut la branche main). Statut : `GET /api/admin/sysupdate/status`.
 
-La tâche prioritaire `kind="sysupdate"` (priority 99) : télécharge si besoin →
-dézippe dans tmp → **supprime le zip** → vérifie la structure (server/nas_server,
-scripts/install_antix.sh, esp32/) et compile le code Python → lance en root
-`sudo -n /opt/nas-server/do-update.sh <dossier>` (whitelist sudoers ; le script
-valide puis exécute l'installateur complet avec `--with-libreoffice`, **sans
-arrêter le serveur**) → l'ordinateur **redémarre tout seul** (`sudo reboot`,
-whitelist sudoers) → au boot, le nouveau code se lance et la tâche se conclut :
-**mise à jour de l'ESP32 par OTA** : la tour envoie `esp32/firmware.bin`
-(compilé par la CI GitHub à chaque push et committé dans le dépôt, donc
-présent dans le zip) en multipart sur `POST /api/ota` de la carte (jeton
-obligatoire, refusée pendant une séquence de démarrage) ; la carte écrit le
-slot inactif, vérifie le CRC et redémarre toute seule. La tour attend ensuite
-le retour du ping (~1 min). Nettoyage, notification. Annulable tant que
-l'installation n'a pas commencé. Grâce au pull-down du relais (voir
-WIRING.md), le redémarrage de l'ESP32 pendant l'OTA ne presse jamais le
-bouton power du PC. Si le zip ne contient pas encore de `firmware.bin`
-(CI pas passée), l'OTA est sautée sans bloquer la mise à jour.
+La tâche prioritaire `kind="sysupdate"` (priority 99), dans cet ordre :
+télécharge si besoin → dézippe dans tmp → **supprime le zip** → vérifie la
+structure (server/nas_server, scripts/install_antix.sh, esp32/) et compile le
+code Python → **1) mise à jour de l'ESP32 par OTA** (avant toute
+modification du serveur, tant que le serveur tourne encore) : la tour envoie
+`esp32/firmware.bin` (compilé par la CI GitHub à chaque push et committé dans
+le dépôt, donc présent dans le zip) en multipart sur `POST /api/ota` de la
+carte (jeton obligatoire, refusée pendant une séquence de démarrage) ; la
+carte écrit le slot inactif, vérifie le CRC et redémarre toute seule, la tour
+attend le retour du ping (~1 min) → **2) état « Mise à jour »** poussé à
+l'ESP32 (`POST /api/update`, voir Mode maintenance) + maintenance + drapeau
+d'extinction → **3) installation** en root via `sudo -n
+/opt/nas-server/do-update.sh <dossier>` (whitelist sudoers ; le script valide
+puis exécute l'installateur complet avec `--with-libreoffice`, **sans arrêter
+le serveur**) → **4) l'ordinateur redémarre tout seul** (`sudo reboot`,
+whitelist sudoers) → au boot, le nouveau code se lance et le worker conclut
+la tâche (sortie de l'état « Mise à jour » et de la maintenance, nettoyage,
+notification). Annulable tant que l'installation n'a pas commencé. Grâce au
+pull-down du relais (voir WIRING.md), le redémarrage de l'ESP32 pendant
+l'OTA ne presse jamais le bouton power du PC. Si le zip ne contient pas
+encore de `firmware.bin` (CI pas passée), l'OTA est sautée sans bloquer la
+mise à jour.
 
 ## Mode maintenance
 
@@ -171,6 +176,17 @@ La page ESP32 affiche alors « 🛠️ Maintenance en cours — réessayez plus 
 (bouton grisé, `/api/boot` répond 503) : personne ne peut rallumer le PC
 pendant l'opération. `/api/status` expose `maintenance`.
 
+### État « Mise à jour » (firmware récent)
+
+`POST /api/update` (`{"on": true/false}`, jeton obligatoire) pose un état
+dédié, affiché « ⏳ Mise à jour du NAS en cours — veuillez patienter » (bouton
+grisé, `/api/boot` répond 503 avec `error: "updating"`). `/api/status` expose
+`updating`. Garde-fou : l'état retombe tout seul au bout de 30 min si le
+serveur plantait avant de le retirer (une installation dure ~2-5 min). Le
+serveur pousse cet état via `powerctl.set_update_mode()` ; avec un vieux
+firmware (pas de `/api/update`), il retombe automatiquement sur la
+maintenance.
+
 ## Redirection des navigateurs à l'extinction
 
 Le navigateur sonde `GET /api/hb` (heartbeat, ~5 s) :
@@ -180,9 +196,14 @@ Le navigateur sonde `GET /api/hb` (heartbeat, ~5 s) :
   redirection vers `esp_url` (la page de l'ESP32) après 4 s ;
 - serveur mort sans avertissement (arrêt manuel du PC, coupure) → 3 échecs de
   suite (~15 s) → même redirection ;
-- sur la page ESP32 : « Maintenance en cours » pendant un test/une mise à
-  jour, sinon « ⚫ Le PC est éteint » avec le bouton d'allumage normal (jamais
-  de redirection automatique vers le PC quand il est éteint).
+- `esp_url` est **résolue en IP par le serveur** (`powerctl.esp_url_clients()`),
+  car tous les clients ne savent pas résoudre le mDNS « .local » (Android,
+  Windows sans Bonjour) : sinon la redirection atterrissait sur « impossible
+  de se connecter à cette adresse ». La dernière IP connue est gardée en
+  réserve si la résolution échoue un instant ;
+- sur la page ESP32 : « Mise à jour » ou « Maintenance en cours » pendant une
+  opération, sinon « ⚫ Le PC est éteint » avec le bouton d'allumage normal
+  (jamais de redirection automatique vers le PC quand il est éteint).
 
 ## Test complet (résultats)
 
