@@ -18,6 +18,23 @@ def esp32_url():
     return (app_settings.get("esp32_url") or "").rstrip("/")
 
 
+def maintenance_enabled():
+    return app_settings.get("maintenance") == "1"
+
+
+def set_maintenance(on, push=True):
+    """Mode maintenance : posé par l'admin, ou AVANT un test complet / une
+    mise à jour (redémarrage). Poussé à l'ESP32 : sa page affiche alors
+    « Maintenance en cours » et refuse d'allumer le PC."""
+    app_settings.set("maintenance", "1" if on else "0")
+    ok = True
+    if push:
+        ok = _esp_request("/api/maintenance", {"enabled": bool(on)}, timeout=6)
+    db.log_activity(None, "maintenance", "%s (push ESP32 : %s)"
+                    % ("ON" if on else "OFF", "ok" if ok else "échec"))
+    return ok
+
+
 def esp32_token():
     return app_settings.get("esp32_token") or ""
 

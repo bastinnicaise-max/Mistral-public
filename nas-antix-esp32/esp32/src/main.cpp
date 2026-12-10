@@ -65,6 +65,7 @@ int pcTasksRunning = 0, pcTasksWaiting = 0;
 uint32_t lastMdnsTry = 0;
 int lastPcHttp = 0;   // code HTTP du dernier contact avec le PC (0 = injoignable)
 bool otaAuthed = false;   // jeton validé au début d'un transfert OTA
+bool maintenance = false; // mode maintenance (posé par le NAS) : pas d'allumage
 // démarrage différé armé par le serveur (test du relais) : quand l'heure
 // vient, on n'appuie QUE si le PC est bien éteint (jamais sur un PC allumé)
 bool bootDelayArmed = false;
@@ -498,6 +499,7 @@ body{font-family:system-ui,sans-serif;background:#12141a;color:#eee;margin:0;pad
 #state{font-size:22px;font-weight:700;margin:6px 0}
 button{background:#232735;color:#eee;border:1px solid #4f8cff;border-radius:8px;padding:10px 16px;font-size:15px;cursor:pointer;margin:4px 4px 4px 0;width:100%}
 button.danger{border-color:#ff5d5d;color:#ff5d5d}
+button:disabled{opacity:.45;cursor:not-allowed;border-color:#9aa2b5}
 .muted{color:#9aa2b5;font-size:13px}
 #msg{margin-top:8px;min-height:20px}
 input{width:100%;padding:8px;margin:4px 0}
@@ -536,6 +538,7 @@ async function poll(){
         ca=document.getElementById("btnCancel");
   boot.classList.add("hidden"); go.classList.add("hidden");
   ca.classList.add("hidden");
+  boot.disabled=false; boot.textContent="⚡ Allumer le PC (~1 min)";
   document.getElementById("wake").textContent = d.wake_enabled ? ("tous les jours à "+d.wake_hour+"h"+String(d.wake_min).padStart(2,"0")) : "désactivé";
   if(st=="on"){ s.textContent="🟢 Le PC est allumé"; s.style.color="#3ecf7a";
     go.classList.remove("hidden");
@@ -554,6 +557,13 @@ async function poll(){
   else if(st=="error"){ s.textContent="🔴 Échec du démarrage"; s.style.color="#ff5d5d";
     document.getElementById("msg").textContent="Le PC n'a pas répondu. Il a été forcé à l'extinction. Vous pouvez réessayer.";
     boot.classList.remove("hidden"); if(timer){clearInterval(timer); timer=null;} }
+  else if(d.maintenance){
+    // maintenance (test complet, mise à jour ou admin) : bouton grisé
+    s.textContent="🛠️ Maintenance en cours — réessayez plus tard"; s.style.color="#ffb020";
+    boot.disabled=true; boot.textContent="🛠️ Maintenance en cours — réessayez plus tard";
+    boot.classList.remove("hidden");
+    document.getElementById("tasks").textContent="Le NAS est en maintenance (test, mise à jour ou opération admin).";
+    if(timer){clearInterval(timer); timer=null;} }
   else { s.textContent="⚫ Le PC est éteint"; s.style.color="#9aa2b5";
     boot.classList.remove("hidden");
     document.getElementById("tasks").textContent = d.pc_http==403 ?
@@ -630,6 +640,7 @@ void handleStatus() {
                 "\"boot_total\":" + (bootPhase == BOOT_NONE ? 0 : bootTotalSec) + "," +
                 "\"boot_try\":" + (bootPhase == BOOT_WAIT2 ? 2 : 1) + "," +
                 "\"wake_enabled\":" + (wakeEnabled ? "true" : "false") + "," +
+                "\"maintenance\":" + (maintenance ? "true" : "false") + "," +
                 "\"wake_hour\":" + wakeHour + ",\"wake_min\":" + wakeMin + "}";
   server.send(200, "application/json", json);
 }
@@ -643,9 +654,24 @@ void registerRoutes() {
   server.on("/favicon.ico", HTTP_GET, []() { server.send(204, "text/plain", ""); });
   server.on("/api/status", HTTP_GET, handleStatus);
   server.on("/api/boot", HTTP_POST, []() {
+    if (maintenance) {
+      server.send(503, "application/json",
+                  "{\"ok\":false,\"error\":\"maintenance\"}");
+      return;
+    }
     if (pcState == PC_ON) { server.send(200, "application/json", "{\"ok\":true,\"note\":\"deja allume\"}"); return; }
     bootPhase = BOOT_NONE; pcState = PC_OFF;   // réinitialise une éventuelle erreur
     startBootSequence();
+    server.send(200, "application/json", "{\"ok\":true}");
+  });
+  // Mode maintenance (posé par le NAS avant un test complet, une mise à jour
+  // ou depuis l'admin) : la page affiche « Maintenance en cours » et refuse
+  // d'allumer le PC — les utilisateurs ne peuvent pas interférer.
+  server.on("/api/maintenance", HTTP_POST, []() {
+    if (!checkEspToken()) { server.send(403, "application/json", "{\"ok\":false}"); return; }
+    String body = server.hasArg("plain") ? server.arg("plain") : String("");
+    maintenance = (jsonArg(body, "enabled") == "true");
+    Serial.printf("[maintenance] %s\n", maintenance ? "ON" : "OFF");
     server.send(200, "application/json", "{\"ok\":true}");
   });
   server.on("/api/boot_delay", HTTP_POST, []() {

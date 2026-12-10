@@ -106,6 +106,25 @@ def admin_page():
     return render_template("admin.html", user=user)
 
 
+@bp.route("/api/hb")
+def heartbeat():
+    """Battement de cœur du navigateur (toutes les ~5 s). Si une extinction
+    est en cours (n'importe quelle source) -> le JS redirige vers la page
+    ESP32. Si le serveur meurt sans avertir (arrêt manuel, coupure), le JS
+    le détecte après 3 échecs et redirige aussi."""
+    from . import powerctl
+    user = paths.current_user()
+    now = int(time.time())
+    po = float(app_settings.get("poweroff_sent", 0) or 0)
+    return {
+        "ok": bool(user),
+        "maintenance": app_settings.get("maintenance") == "1",
+        "shutdown": bool(po and now - po < 300),   # extinction lancée < 5 min
+        "esp_url": powerctl.esp32_url() or powerctl.MDNS_DEFAULT,
+        "server_time": now,
+    }
+
+
 @bp.route("/api/me")
 def me():
     user = paths.current_user()

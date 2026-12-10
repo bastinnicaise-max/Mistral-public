@@ -78,6 +78,17 @@
     </div>
 
     <div class="card">
+      <h3>🛠️ Maintenance</h3>
+      <p class="muted">En mode maintenance, la page ESP32 affiche « Maintenance en cours — réessayez plus tard » et refuse d'allumer le PC : les utilisateurs n'interfèrent pas pendant vos opérations (activé aussi tout seul pendant un test complet ou une mise à jour).</p>
+      <div class="toolbar wrap">
+        <button id="btnMaintenance">🛠️ Activer le mode maintenance</button>
+        <span id="mtState" class="muted"></span>
+      </div>
+      <h3>🧪 Dernier test complet</h3>
+      <div id="selftestLast" class="muted">Jamais lancé.</div>
+    </div>
+
+    <div class="card">
       <h3>📋 Toutes les tâches</h3>
       <table class="filelist">
         <thead><tr><th>#</th><th>Utilisateur</th><th>Type</th><th>Statut</th><th>%</th></tr></thead>

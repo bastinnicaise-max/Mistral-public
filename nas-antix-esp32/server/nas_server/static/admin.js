@@ -105,6 +105,68 @@ async function loadSettings() {
   }
 }
 
+/* --- maintenance + résultats du dernier test complet --------------------- */
+async function loadMaintenance() {
+  const d = await api("/api/admin/maintenance");
+  const b = $("#btnMaintenance"), s = $("#mtState");
+  if (b) {
+    b.dataset.on = d.enabled ? "1" : "0";
+    b.textContent = d.enabled ? "🔓 Désactiver le mode maintenance" : "🛠️ Activer le mode maintenance";
+  }
+  if (s) s.textContent = d.enabled ? "⚠️ Mode maintenance ACTIF (page ESP32 bloquée)."
+                                   : "Inactif — fonctionnement normal.";
+}
+
+async function loadSelftestLast() {
+  const d = await api("/api/admin/selftest/last");
+  const el = $("#selftestLast");
+  if (!el) return;
+  const r = d.result;
+  if (!r || !r.checks || !r.checks.length) {
+    el.textContent = "Jamais lancé.";
+    return;
+  }
+  const lines = r.checks.map(c =>
+    (c.ok ? "✅" : "❌") + " " + c.name + (c.note ? " — " + c.note : ""));
+  const when = fmtDate(r.ts) + (r.phase === "final" ? " (après redémarrage)"
+              : r.phase === "pre" ? " (avant redémarrage)" : "");
+  const boot = r.boot_s ? " — redémarrage en " + r.boot_s + " s" : "";
+  el.innerHTML = "<b>" + (r.ok ? "✅ Test réussi" : "❌ Test en échec") + "</b> — "
+    + when + boot + "<br>" + lines.join("<br>");
+}
+
+/* --- heartbeat : redirection vers l'ESP32 quand le NAS s'éteint ---------- */
+let HB_ESP = "http://nas-power.local";
+let HB_FAILS = 0, HB_REDIRECT = false;
+
+function hbShowShutdown() {
+  if (HB_REDIRECT) return;
+  HB_REDIRECT = true;
+  const o = document.getElementById("downOverlay");
+  if (o) o.classList.remove("hidden");
+  setTimeout(() => { location.href = HB_ESP; }, 4000);
+}
+
+async function hbTick() {
+  try {
+    const r = await fetch("/api/hb", { cache: "no-store" });
+    const d = await r.json();
+    if (d.esp_url) HB_ESP = d.esp_url;
+    HB_FAILS = 0;
+    const b = document.getElementById("mtBanner");
+    if (b) b.classList.toggle("hidden", !d.maintenance);
+    if (d.shutdown) hbShowShutdown();
+  } catch (e) {
+    HB_FAILS++;
+    if (HB_FAILS >= 3) hbShowShutdown();
+  }
+}
+
+function startHeartbeat() {
+  hbTick();
+  setInterval(hbTick, 5000);
+}
+
 async function loadAdminTasks() {
   const data = await api("/api/admin/tasks");
   const rows = $("#adminTaskRows");
@@ -190,6 +252,22 @@ document.addEventListener("DOMContentLoaded", () => {
   loadUsers().catch(() => {}); loadSettings().catch(() => {});
   loadAdminTasks().catch(() => {}); loadActivity().catch(() => {});
   loadSysUpdate();
+  startHeartbeat();
+  loadMaintenance().catch(() => {});
+  loadSelftestLast().catch(() => {});
+
+  on("#btnMaintenance", "onclick", async () => {
+    try {
+      const cur = $("#btnMaintenance").dataset.on === "1";
+      if (!confirm(cur ? "Désactiver le mode maintenance ?"
+                       : "Activer le mode maintenance ? La page ESP32 affichera "
+                         + "« Maintenance en cours » et refusera d'allumer le PC.")) return;
+      const d = await api("/api/admin/maintenance", { method: "POST", json: { enabled: !cur } });
+      toast(d.note || (d.enabled ? "Maintenance activée." : "Maintenance désactivée."),
+            d.enabled ? "success" : "info", 8000);
+      loadMaintenance();
+    } catch (e) { /* toast déjà affiché */ }
+  });
 
   on("#createUser", "onsubmit", async (e) => {
     e.preventDefault();
@@ -264,11 +342,13 @@ document.addEventListener("DOMContentLoaded", () => {
     loadSysUpdate(); loadAdminTasks();
   });
   on("#btnSelftest", "onclick", async () => {
-    if (!confirm("Le test complet vérifie la communication ESP32 puis REDÉMARRE réellement le NAS via le relais (~2 min d'indisponibilité). Les tâches en cours attendent la fin du redémarrage. Continuer ?")) return;
+    if (!confirm("Le test complet lance une large batterie de vérifications puis REDÉMARRE réellement le NAS via le relais (~2 min d'indisponibilité). Pendant le redémarrage, la page ESP32 affiche « Maintenance en cours » et les visiteurs du NAS sont redirigés vers elle. Continuer ?")) return;
     try {
       const d = await api("/api/admin/selftest", { method: "POST" });
       toast("Test complet lancé (tâche #" + d.task_id + ") — il attend que la file soit vide avant de redémarrer.", "success", 10000);
       loadAdminTasks();
+      setTimeout(() => { loadSelftestLast().catch(() => {}); }, 15000);
+      setTimeout(() => { loadSelftestLast().catch(() => {}); }, 45000);
     } catch (e) { /* toast déjà affiché */ }
   });
   on("#btnTermOpen", "onclick", async () => {
@@ -292,5 +372,5 @@ document.addEventListener("DOMContentLoaded", () => {
     await api("/api/admin/tasks_pause", { method: "POST", json: { paused: false } });
     toast("Tâches relancées", "success"); loadAdminTasks();
   });
-  setInterval(() => { loadAdminTasks(); }, 10000);
+  setInterval(() => { loadAdminTasks(); loadSelftestLast().catch(() => {}); }, 10000);
 });
