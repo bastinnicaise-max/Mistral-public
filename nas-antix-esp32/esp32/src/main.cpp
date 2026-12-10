@@ -68,6 +68,10 @@ bool otaAuthed = false;   // jeton validé au début d'un transfert OTA
 bool maintenance = false; // mode maintenance (posé par le NAS) : pas d'allumage
 bool updating = false;      // mise à jour logicielle en cours (posé par le NAS)
 uint32_t updatingUntil = 0; // garde-fou : l'état retombe tout seul (30 min)
+// cool-down après une extinction détectée (60 s max) : on ne laisse pas des
+// utilisateurs impatients rallumer le PC pendant qu'il finit de s'éteindre
+bool pcWasUp = false;
+uint32_t downCooldownUntil = 0;
 // démarrage différé armé par le serveur (test du relais) : quand l'heure
 // vient, on n'appuie QUE si le PC est bien éteint (jamais sur un PC allumé)
 bool bootDelayArmed = false;
@@ -573,7 +577,15 @@ async function poll(){
     boot.classList.remove("hidden");
     document.getElementById("tasks").textContent="Le NAS est en maintenance (test, mise à jour ou opération admin).";
     if(timer){clearInterval(timer); timer=null;} }
+  else if(d.cooldown_s > 0){
+    // extinction toute récente : on laisse le PC finir de s'éteindre
+    s.textContent="🔵 Le PC s'éteint… veuillez patienter"; s.style.color="#ffb020";
+    boot.disabled=true; boot.textContent="⏳ Extinction en cours — réessayez dans "+d.cooldown_s+" s";
+    boot.classList.remove("hidden");
+    document.getElementById("tasks").textContent="Le PC vient de s'éteindre : on attend qu'il soit complètement arrêté (1 min max) avant de permettre un nouvel allumage.";
+    if(timer){clearInterval(timer); timer=null;} }
   else { s.textContent="⚫ Le PC est éteint"; s.style.color="#9aa2b5";
+    boot.disabled=false; boot.textContent="⚡ Allumer le PC (~1 min)";
     boot.classList.remove("hidden");
     document.getElementById("tasks").textContent = d.pc_http==403 ?
       "⚠️ Le PC répond mais refuse le jeton : cliquez « Synchroniser l'ESP32 » dans l'admin du NAS." : "";
@@ -639,6 +651,8 @@ void handleStatus() {
   int bootS = (bootPhase == BOOT_NONE) ? 0 : (int)((millis() - bootStartMs) / 1000UL);
   if (bootS < 0) bootS = 0;
   if (bootS > bootTotalSec) bootS = bootTotalSec;
+  uint32_t coolS = (millis() < downCooldownUntil) ? (downCooldownUntil - millis()) / 1000UL : 0;
+  if (coolS > 60) coolS = 60;
   String json = String("{\"pc\":\"") +
                 (pcState == PC_ON ? "on" : pcState == PC_BOOTING ? "booting" :
                  pcState == PC_ERROR ? "error" : "off") + "\"," +
@@ -651,6 +665,7 @@ void handleStatus() {
                 "\"wake_enabled\":" + (wakeEnabled ? "true" : "false") + "," +
                 "\"maintenance\":" + (maintenance ? "true" : "false") + "," +
                 "\"updating\":" + (updating ? "true" : "false") + "," +
+                "\"cooldown_s\":" + (int)coolS + "," +
                 "\"wake_hour\":" + wakeHour + ",\"wake_min\":" + wakeMin + "}";
   server.send(200, "application/json", json);
 }
@@ -668,6 +683,11 @@ void registerRoutes() {
       server.send(503, "application/json",
                   String("{\"ok\":false,\"error\":\"") +
                   (updating ? "updating" : "maintenance") + "\"}");
+      return;
+    }
+    if (millis() < downCooldownUntil) {
+      // extinction toute récente : le PC finit peut-être de s'éteindre
+      server.send(503, "application/json", "{\"ok\":false,\"error\":\"cooldown\"}");
       return;
     }
     if (pcState == PC_ON) { server.send(200, "application/json", "{\"ok\":true,\"note\":\"deja allume\"}"); return; }
@@ -901,6 +921,12 @@ void loop() {
       lastMdnsTry = now;
       if (discoverPcViaMdns()) up = checkPc();
     }
+    if (!up && pcWasUp && bootPhase == BOOT_NONE) {
+      // le PC vient de s'éteindre : cool-down avant un nouvel allumage
+      downCooldownUntil = millis() + 60000UL;
+      Serial.println("[cooldown] extinction detectee : allumage bloque 60 s");
+    }
+    pcWasUp = up;
     if (bootPhase == BOOT_NONE) pcState = up ? PC_ON : PC_OFF;
     tickBootSequence(up);
     if (bootDelayArmed && now >= bootDelayAt) {

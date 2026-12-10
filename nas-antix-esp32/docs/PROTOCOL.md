@@ -203,7 +203,13 @@ Le navigateur sonde `GET /api/hb` (heartbeat, ~5 s) :
   réserve si la résolution échoue un instant ;
 - sur la page ESP32 : « Mise à jour » ou « Maintenance en cours » pendant une
   opération, sinon « ⚫ Le PC est éteint » avec le bouton d'allumage normal
-  (jamais de redirection automatique vers le PC quand il est éteint).
+  (jamais de redirection automatique vers le PC quand il est éteint) ;
+- **cool-down après extinction** : quand l'ESP32 détecte que le PC vient de
+  s'éteindre (il répondait, il ne répond plus), l'allumage est bloqué 60 s
+  tout au plus (`/api/boot` → 503 `error: "cooldown"`) et la page affiche
+  « 🔵 Le PC s'éteint… veuillez patienter » puis le compte à rebours — pas de
+  nouvel appui pendant que le PC finit de s'arrêter. Le démarrage différé
+  armé par le serveur (`/api/boot_delay`, test complet) n'est pas concerné.
 
 ## Test complet (résultats)
 
