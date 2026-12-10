@@ -409,6 +409,9 @@ def recover_after_boot():
                 db.ex("UPDATE tasks SET status='running', pid=0, progress=80, "
                       "message='Vérifications après redémarrage…' WHERE id=?", (t["id"],))
             else:
+                # test interrompu avant l'extinction : sortie de maintenance
+                from . import powerctl
+                powerctl.set_maintenance(False)
                 db.ex("UPDATE tasks SET status='done', progress=100, finished=?, "
                       "message='Interrompu avant le redémarrage' WHERE id=?",
                       (int(time.time()), t["id"]))
@@ -1031,11 +1034,107 @@ def _selftest_cancelled(task_id):
     return not t2 or t2["status"] != "running"
 
 
+def _selftest_local_checks():
+    """Batterie de tests locaux : liste de dicts {name, ok, note}.
+    Les tests critiques (disque, base, communication ESP32) bloquent le
+    redémarrage ; les autres sont informatifs mais comptent dans le résultat."""
+    checks = []
+    init_tools()
+
+    def _ver(cmd):
+        try:
+            r = subprocess.run(cmd, capture_output=True, timeout=20)
+            line = ((r.stdout or r.stderr or b"").decode("utf-8", "replace")
+                    .strip().splitlines() or [""])[0]
+            return (r.returncode == 0, line[:80] or "installé")
+        except Exception as exc:
+            return False, str(exc)[:80]
+
+    ok, note = _ver([FFMPEG, "-version"]) if FFMPEG else (False, "absent")
+    checks.append({"name": "ffmpeg", "ok": ok, "note": note, "critical": False})
+    ok, note = _ver([FFPROBE, "-version"]) if FFPROBE else (False, "absent")
+    checks.append({"name": "ffprobe", "ok": ok, "note": note, "critical": False})
+    ok, note = _ver([YTDLP, "--version"]) if YTDLP else (False, "absent")
+    checks.append({"name": "yt-dlp", "ok": ok, "note": note, "critical": False})
+
+    free_gb = disk_free_bytes() / 1024**3
+    margin_gb = disk_margin() / 1024**3
+    checks.append({"name": "disque (marge respectée)", "critical": True,
+                   "ok": disk_free_bytes() > disk_margin(),
+                   "note": "%.1f Go libres (marge %.1f Go)" % (free_gb, margin_gb)})
+
+    # écriture/lecture/suppression réelle sur le disque de données
+    try:
+        probe = os.path.join(config.get("data_root"), ".selftest_%d" % int(time.time()))
+        with open(probe, "w") as f:
+            f.write("nas-selftest")
+        with open(probe) as f:
+            good = f.read() == "nas-selftest"
+        os.remove(probe)
+        checks.append({"name": "écriture sur le disque de données", "critical": True,
+                       "ok": good, "note": "écrit/lu/supprimé" if good else "contenu altéré"})
+    except Exception as exc:
+        checks.append({"name": "écriture sur le disque de données", "critical": True,
+                       "ok": False, "note": str(exc)[:80]})
+
+    try:
+        ic = db.q1("PRAGMA integrity_check")["integrity_check"]
+        n_users = db.q1("SELECT COUNT(*) AS n FROM users")["n"]
+        checks.append({"name": "base de données", "critical": True,
+                       "ok": ic == "ok", "note": "%s (%d comptes)" % (ic, n_users)})
+    except Exception as exc:
+        checks.append({"name": "base de données", "critical": True,
+                       "ok": False, "note": str(exc)[:80]})
+
+    # le serveur web répond-il localement ?
+    try:
+        import socket
+        port = int(config.get("port") or 8000)
+        s = socket.create_connection(("127.0.0.1", port), timeout=3)
+        s.close()
+        checks.append({"name": "serveur web (port %d)" % port,
+                       "ok": True, "note": "connexion locale OK", "critical": False})
+    except Exception as exc:
+        checks.append({"name": "serveur web", "ok": False, "critical": False,
+                       "note": str(exc)[:80]})
+
+    try:
+        import socket
+        infos = socket.getaddrinfo("nas-power.local", None)
+        ip = infos[0][4][0] if infos else "?"
+        checks.append({"name": "mDNS nas-power.local", "ok": True, "critical": False,
+                       "note": "résout vers %s" % ip})
+    except Exception:
+        checks.append({"name": "mDNS nas-power.local", "ok": False, "critical": False,
+                       "note": "ne résout pas (l'IP directe reste utilisable)"})
+
+    checks.append({"name": "do-update.sh (mises à jour)",
+                   "ok": os.path.isfile("/opt/nas-server/do-update.sh"),
+                   "note": "installé" if os.path.isfile("/opt/nas-server/do-update.sh")
+                           else "absent (installation manuelle ?)", "critical": False})
+    checks.append({"name": "annonce mDNS du NAS (avahi)",
+                   "ok": os.path.isfile("/etc/avahi/services/nas-server.service"),
+                   "note": "publiée" if os.path.isfile("/etc/avahi/services/nas-server.service")
+                           else "absente (l'ESP32 découvre le NAS par IP directe)",
+                   "critical": False})
+    return checks
+
+
+def _selftest_save(checks, phase, extra=None):
+    data = {"ts": int(time.time()), "phase": phase, "ok": all(c["ok"] for c in checks),
+            "checks": checks}
+    if extra:
+        data.update(extra)
+    app_settings.set("selftest_last", json.dumps(data))
+
+
 def _start_selftest(task):
-    """Tâche prioritaire : vérifie les outils, la communication ESP32, puis —
-    SEULEMENT quand aucune autre tâche n'est en cours ou en file — arme un
-    démarrage différé sur l'ESP32 et éteint proprement le PC. Après le
-    redémarrage (relais), le worker vérifie que tout est revenu."""
+    """Tâche prioritaire : large batterie de tests (outils, disque avec
+    écriture réelle, base, serveur web, mDNS, ESP32), puis — SEULEMENT quand
+    aucune autre tâche n'est en cours ou en file — mode maintenance, armement
+    d'un démarrage différé et extinction propre. Après le redémarrage (relais),
+    le worker revérifie tout et conclut ; les résultats restent consultables
+    dans l'admin (selftest_last)."""
     from . import powerctl   # import local : powerctl importe ce module
     p = task["params"] if isinstance(task["params"], dict) else json.loads(task["params"])
     if p.get("_phase") == "reboot":
@@ -1043,30 +1142,24 @@ def _start_selftest(task):
         return
     now = int(time.time())
     db.ex("UPDATE tasks SET status='running', pid=-1, started=?, progress=5, "
-          "message='Test : outils et disque…' WHERE id=?", (now, task["id"]))
-    init_tools()
-    checks = []
-    checks.append(("ffmpeg", bool(FFMPEG)))
-    checks.append(("yt-dlp", bool(YTDLP)))
-    checks.append(("disque (marge respectée)", disk_free_bytes() > disk_margin()))
-    try:
-        db.q1("SELECT COUNT(*) AS n FROM users")["n"]
-        checks.append(("base de données", True))
-    except Exception:
-        checks.append(("base de données", False))
+          "message='Test : batterie locale de vérifications…' WHERE id=?", (now, task["id"]))
+    checks = _selftest_local_checks()
     db.ex("UPDATE tasks SET progress=25, message='Test : communication ESP32…' WHERE id=?",
           (task["id"],))
     comm = powerctl.esp_healthy()
     if not comm:
         powerctl.provision_esp()
         comm = powerctl.esp_healthy()
-    checks.append(("communication ESP32 (ping + jeton)", comm))
-    summary = " ; ".join("%s %s" % ("✓" if ok else "✗", name) for name, ok in checks)
-    bad = [name for name, ok in checks if not ok]
-    if bad:
+    checks.append({"name": "communication ESP32 (ping + jeton)", "critical": True,
+                   "ok": comm, "note": "ping OK" if comm else "injoignable (provision tenté)"})
+    _selftest_save(checks, "pre")
+    summary = " ; ".join("%s %s" % ("\u2713" if c["ok"] else "\u2717", c["name"])
+                         for c in checks)
+    blocked = [c["name"] for c in checks if not c["ok"] and c.get("critical")]
+    if blocked:
         app_settings.set("reboot_pending", "0")
         db.ex("UPDATE tasks SET status='failed', progress=0, finished=?, "
-              "message=? WHERE id=?", (now, "Échec : " + summary, task["id"]))
+              "message=? WHERE id=?", (int(time.time()), "Échec : " + summary, task["id"]))
         db.notify(task["user_id"],
                   "Test complet échoué avant redémarrage : %s." % summary, kind="error")
         return
@@ -1089,9 +1182,11 @@ def _start_selftest(task):
         app_settings.set("reboot_pending", "0")
         return
     db.ex("UPDATE tasks SET progress=55, message=? WHERE id=?",
-          ("Test : armement du démarrage relais sur l'ESP32…", task["id"]))
+          ("Test : maintenance + armement du démarrage relais sur l'ESP32…", task["id"]))
+    powerctl.set_maintenance(True)   # personne ne peut rallumer le PC pendant le test
     if not powerctl._esp_request("/api/boot_delay", {"delay": 45}, timeout=8):
         app_settings.set("reboot_pending", "0")
+        powerctl.set_maintenance(False)
         db.ex("UPDATE tasks SET status='failed', progress=0, finished=?, message=? "
               "WHERE id=?", (int(time.time()),
                              "Impossible d'armer le démarrage relais (ESP32 injoignable)",
@@ -1101,6 +1196,7 @@ def _start_selftest(task):
         return
     p2 = dict(p)
     p2["_phase"] = "reboot"
+    p2["_off_ts"] = int(time.time())
     db.ex("UPDATE tasks SET progress=60, params=?, message=? WHERE id=?",
           (json.dumps(p2), "Redémarrage : extinction propre, puis appui relais "
            "automatique par l'ESP32 (retour dans ~2 min)…", task["id"]))
@@ -1111,23 +1207,34 @@ def _start_selftest(task):
 
 
 def _finish_selftest(task):
-    """Après le redémarrage : vérifier que tout est revenu, conclure le test."""
+    """Après le redémarrage : large re-vérification, sortie de maintenance,
+    résultats finaux (avec la durée réelle du redémarrage) dans selftest_last."""
     from . import powerctl
     app_settings.set("reboot_pending", "0")
+    powerctl.set_maintenance(False)
     now = int(time.time())
     init_tools()
+    checks = _selftest_local_checks()
     comm = powerctl.esp_healthy()
-    ffmpeg_ok = bool(FFMPEG)
-    disk_ok = disk_free_bytes() > disk_margin()
-    parts = ["communication ESP32 %s" % ("✓" if comm else "✗"),
-             "ffmpeg %s" % ("✓" if ffmpeg_ok else "✗"),
-             "disque %s" % ("✓" if disk_ok else "✗"),
-             "redémarrage relais ✓"]
-    summary = " ; ".join(parts)
-    if comm and ffmpeg_ok and disk_ok:
+    if not comm:
+        powerctl.provision_esp()
+        comm = powerctl.esp_healthy()
+    checks.append({"name": "communication ESP32 après redémarrage", "critical": True,
+                   "ok": comm, "note": "ping OK" if comm else "injoignable"})
+    checks.append({"name": "redémarrage via le relais", "ok": True, "critical": True,
+                   "note": "le PC a redémarré tout seul"})
+    p = task["params"] if isinstance(task["params"], dict) else json.loads(task["params"])
+    boot_s = now - int(p.get("_off_ts") or now)
+    _selftest_save(checks, "final", {"boot_s": boot_s})
+    summary = " ; ".join("%s %s" % ("\u2713" if c["ok"] else "\u2717", c["name"])
+                         for c in checks)
+    ok_all = all(c["ok"] for c in checks)
+    if ok_all:
         db.ex("UPDATE tasks SET status='done', progress=100, finished=?, message=? "
-              "WHERE id=?", (now, "Test complet réussi : " + summary, task["id"]))
-        db.notify(task["user_id"], "Test complet réussi après redémarrage : %s." % summary,
+              "WHERE id=?", (now, "Test complet réussi (%d s de redémarrage) : %s"
+                             % (boot_s, summary), task["id"]))
+        db.notify(task["user_id"], "Test complet réussi après redémarrage "
+                  "(redémarrage en %d s). Résultats visibles dans l'admin." % boot_s,
                   kind="success")
     else:
         db.ex("UPDATE tasks SET status='failed', progress=0, finished=?, message=? "
@@ -1269,6 +1376,7 @@ def _start_sysupdate(task):
     avec LibreOffice). Le serveur n'est PAS arrêté : à la fin, il redémarre
     simplement l'ordinateur (sudo reboot) et la tâche se conclut au
     redémarrage (ESP32 mise à jour par OTA)."""
+    from . import powerctl
     p = task["params"] if isinstance(task["params"], dict) else json.loads(task["params"])
     if p.get("_phase") == "restart":
         _finish_sysupdate(task)
@@ -1345,6 +1453,11 @@ def _start_sysupdate(task):
     # recover_after_boot conclut la tâche (phase _phase="restart").
     db.ex("UPDATE tasks SET progress=75, message='Installation terminée : "
           "redémarrage de l'ordinateur (sudo reboot)…' WHERE id=?", (task["id"],))
+    # maintenance + drapeau « extinction » : la page ESP32 affiche
+    # « Maintenance en cours » et les navigateurs ouverts sur le NAS sont
+    # redirigés vers l'ESP32 (heartbeat /api/hb).
+    powerctl.set_maintenance(True)
+    app_settings.set("poweroff_sent", str(time.time()))
     time.sleep(2)
     try:
         subprocess.run(["sudo", "-n", "reboot"], capture_output=True, timeout=60)
@@ -1359,6 +1472,7 @@ def _start_sysupdate(task):
 def _finish_sysupdate(task):
     """Après le redémarrage de l'ordinateur (sudo reboot) avec le nouveau code :
     mise à jour ESP32 par OTA, nettoyage, conclusion."""
+    from . import powerctl
     now = int(time.time())
     stage = _stage_dir(task["id"])
     db.ex("UPDATE tasks SET progress=85, message='Mise à jour : ESP32 par OTA "
@@ -1366,6 +1480,7 @@ def _finish_sysupdate(task):
     note = _try_flash_esp32(stage) if os.path.isdir(stage) \
         else "dossier d'installation déjà nettoyé (flash sauté)"
     shutil.rmtree(stage, ignore_errors=True)
+    powerctl.set_maintenance(False)   # sortie de maintenance après l'OTA
     db.ex("UPDATE tasks SET status='done', progress=100, finished=?, message=? "
           "WHERE id=?", (now, "Mise à jour installée ; " + note, task["id"]))
     db.notify(task["user_id"], "Mise à jour du logiciel installée. %s" % note,

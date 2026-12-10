@@ -162,3 +162,12 @@ progress { width: 160px; }
 .sugggroup { border-left: 3px solid var(--line); padding-left: 10px; margin: 6px 0; }
 .weather { background: rgba(59,130,246,.1); border: 1px solid var(--line); border-radius: 8px;
   padding: 8px 10px; font-size: 13px; margin-bottom: 10px; }
+
+/* bannière maintenance + overlay extinction (base.html) */
+#mtBanner { position: fixed; top: 0; left: 0; right: 0; z-index: 9000;
+  background: rgba(245,165,36,.92); color: #1b1e27; font-weight: 600;
+  padding: 8px 14px; text-align: center; font-size: 14px; }
+#downOverlay { position: fixed; inset: 0; z-index: 9999; background: rgba(10,12,16,.94);
+  color: #eee; display: flex; align-items: center; justify-content: center; text-align: center; }
+#downOverlay h2 { font-size: 26px; margin-bottom: 8px; }
+#downOverlay .muted { color: #9aa2b5; }

@@ -159,6 +159,44 @@ WIRING.md), le redémarrage de l'ESP32 pendant l'OTA ne presse jamais le
 bouton power du PC. Si le zip ne contient pas encore de `firmware.bin`
 (CI pas passée), l'OTA est sautée sans bloquer la mise à jour.
 
+## Mode maintenance
+
+Réglage `maintenance` (settings) + endpoint ESP32 `POST /api/maintenance`
+(`{"enabled": true/false}`, jeton obligatoire). Activé :
+- par l'admin (Admin → 🛠️ Maintenance, `GET/POST /api/admin/maintenance`),
+- automatiquement par le serveur AVANT un test complet ou un redémarrage de
+  mise à jour (et désactivé après la conclusion de la tâche).
+
+La page ESP32 affiche alors « 🛠️ Maintenance en cours — réessayez plus tard »
+(bouton grisé, `/api/boot` répond 503) : personne ne peut rallumer le PC
+pendant l'opération. `/api/status` expose `maintenance`.
+
+## Redirection des navigateurs à l'extinction
+
+Le navigateur sonde `GET /api/hb` (heartbeat, ~5 s) :
+`{"ok", "maintenance", "shutdown", "esp_url", "server_time"}`.
+- extinction annoncée (`poweroff_sent` < 5 min : arrêt admin, test complet,
+  `sudo reboot` d'une mise à jour) → bandeau « Le NAS s'éteint… » puis
+  redirection vers `esp_url` (la page de l'ESP32) après 4 s ;
+- serveur mort sans avertissement (arrêt manuel du PC, coupure) → 3 échecs de
+  suite (~15 s) → même redirection ;
+- sur la page ESP32 : « Maintenance en cours » pendant un test/une mise à
+  jour, sinon « ⚫ Le PC est éteint » avec le bouton d'allumage normal (jamais
+  de redirection automatique vers le PC quand il est éteint).
+
+## Test complet (résultats)
+
+La tâche `selftest` (priorité 100) lance une large batterie : ffmpeg/ffprobe/
+yt-dlp (versions), disque (marge + écriture/lecture/suppression réelles), base
+SQLite (integrity_check), serveur web local, mDNS `nas-power.local`,
+`do-update.sh`, annonce avahi, communication ESP32 (ping + provision de
+secours) — puis redémarre via le relais et re-vérifie tout, avec la durée
+réelle du redémarrage. Résultat stocké dans `selftest_last`
+(`{ts, phase: pre|final, ok, boot_s, checks:[{name, ok, note, critical}]}`),
+affiché dans l'Admin (🧪 Dernier test complet, `GET /api/admin/selftest/last`).
+Seuls les tests critiques (disque, écriture, base, ESP32) bloquent le
+redémarrage ; les autres sont informatifs.
+
 ## Terminal admin (PTY)
 
 Endpoints (admin uniquement) : `POST /api/admin/terminal/open`,

@@ -195,6 +195,33 @@ def update_ytdlp():
     return jsonify({"ok": True, "task_id": task_id})
 
 
+@bp.route("/maintenance", methods=["GET", "POST"])
+def maintenance():
+    admin = _need_admin()
+    from . import powerctl
+    if request.method == "GET":
+        return jsonify({"enabled": powerctl.maintenance_enabled()})
+    body = request.json or {}
+    on = bool(body.get("enabled"))
+    pushed = powerctl.set_maintenance(on)
+    return jsonify({"ok": True, "enabled": on, "pushed": pushed,
+                    "note": "ESP32 prévenu." if pushed else
+                            "⚠️ ESP32 injoignable : le mode sera appliqué au "
+                            "prochain contact (le réglage est mémorisé)."})
+
+
+@bp.route("/selftest/last")
+def selftest_last():
+    _need_admin()
+    import json as _json
+    raw = app_settings.get("selftest_last") or ""
+    try:
+        data = _json.loads(raw)
+    except (ValueError, TypeError):
+        data = None
+    return jsonify({"result": data})
+
+
 @bp.route("/tasks_pause", methods=["POST"])
 def tasks_pause():
     admin = _need_admin()

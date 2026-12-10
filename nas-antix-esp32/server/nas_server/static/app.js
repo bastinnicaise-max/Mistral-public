@@ -10,6 +10,42 @@ const SEL = new Set();
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 
+/* --- heartbeat : redirection vers l'ESP32 quand le NAS s'éteint ---------- */
+let HB_ESP = "http://nas-power.local";
+let HB_FAILS = 0, HB_REDIRECT = false;
+
+function hbShowShutdown() {
+  if (HB_REDIRECT) return;
+  HB_REDIRECT = true;
+  const o = document.getElementById("downOverlay");
+  if (o) o.classList.remove("hidden");
+  // l'ESP32 affichera « Maintenance en cours » pendant un test/une mise à
+  // jour, sinon « PC éteint » avec le bouton normal
+  setTimeout(() => { location.href = HB_ESP; }, 4000);
+}
+
+async function hbTick() {
+  try {
+    const r = await fetch("/api/hb", { cache: "no-store" });
+    const d = await r.json();
+    if (d.esp_url) HB_ESP = d.esp_url;
+    HB_FAILS = 0;
+    const b = document.getElementById("mtBanner");
+    if (b) b.classList.toggle("hidden", !d.maintenance);
+    if (d.shutdown) hbShowShutdown();
+  } catch (e) {
+    // serveur inaccessible (arrêt manuel, coupure, extinction en cours) :
+    // après 3 échecs (~15 s) on redirige vers la page ESP32 connue
+    HB_FAILS++;
+    if (HB_FAILS >= 3) hbShowShutdown();
+  }
+}
+
+function startHeartbeat() {
+  hbTick();
+  setInterval(hbTick, 5000);
+}
+
 function fmtSize(n) {
   if (n === 0) return "—";
   const u = ["o", "Ko", "Mo", "Go", "To"];
@@ -758,6 +794,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
   on("#btnDlAdd", "onclick", addLinks);
   on("#upClose", "onclick", () => { $("#upRows").innerHTML = ""; $("#uploadDock").classList.add("hidden"); });
+  startHeartbeat();
   try {
     ME = await api("/api/me");
     renderQuota();
