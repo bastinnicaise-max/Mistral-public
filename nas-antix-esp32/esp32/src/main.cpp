@@ -13,6 +13,8 @@
 #include <ESPmDNS.h>
 #include <WebServer.h>
 #include <HTTPClient.h>
+#include <HTTPUpload.h>
+#include <Update.h>
 #include <Preferences.h>
 #include <time.h>
 
@@ -62,6 +64,7 @@ int wakeHour = DEFAULT_WAKE_HOUR, wakeMin = DEFAULT_WAKE_MIN;
 int pcTasksRunning = 0, pcTasksWaiting = 0;
 uint32_t lastMdnsTry = 0;
 int lastPcHttp = 0;   // code HTTP du dernier contact avec le PC (0 = injoignable)
+bool otaAuthed = false;   // jeton validé au début d'un transfert OTA
 // démarrage différé armé par le serveur (test du relais) : quand l'heure
 // vient, on n'appuie QUE si le PC est bien éteint (jamais sur un PC allumé)
 bool bootDelayArmed = false;
@@ -667,6 +670,39 @@ void registerRoutes() {
     if (!checkEspToken()) { server.send(403, "application/json", "{\"ok\":false}"); return; }
     server.send(200, "application/json", "{\"ok\":true}");
   });
+  // OTA : la tour envoie le firmware compilé par la CI GitHub (multipart) ;
+  // la carte écrit dans le slot inactif, vérifie, puis redémarre toute seule.
+  server.on("/api/ota", HTTP_POST,
+    []() {
+      if (!otaAuthed) { server.send(403, "application/json", "{\"ok\":false}"); return; }
+      bool ok = !Update.hasError();
+      server.send(ok ? 200 : 500, "application/json",
+                  String("{\"ok\":") + (ok ? "true" : "false") + "}");
+      if (ok) {
+        Serial.println("[ota] firmware valide -> redemarrage");
+        delay(400);
+        ESP.restart();
+      } else {
+        Update.printError(Serial);
+      }
+    },
+    []() {
+      HTTPUpload& up = server.upload();
+      if (up.status == UPLOAD_FILE_START) {
+        otaAuthed = checkEspToken() && bootPhase == BOOT_NONE;   // jamais pendant un démarrage
+        if (!otaAuthed) { Serial.println("[ota] refus : jeton invalide ou demarrage en cours"); return; }
+        Serial.println("[ota] reception du firmware…");
+        if (!Update.begin(UPDATE_SIZE_UNKNOWN)) Update.printError(Serial);
+      } else if (up.status == UPLOAD_FILE_WRITE) {
+        if (otaAuthed && Update.write(up.buf, up.currentSize) != up.currentSize)
+          Update.printError(Serial);
+      } else if (up.status == UPLOAD_FILE_END) {
+        if (otaAuthed && Update.end(true))
+          Serial.printf("[ota] firmware recu et verifie : %u octets\n", (unsigned)up.totalSize);
+        else if (otaAuthed)
+          Update.printError(Serial);
+      }
+    });
   server.on("/api/wake", HTTP_POST, []() {
     if (!checkEspToken()) { server.send(403, "application/json", "{\"ok\":false}"); return; }
     String body = server.hasArg("plain") ? server.arg("plain") : String("");

@@ -206,7 +206,6 @@ else
 fi
 install -m 440 "$SRC_DIR/sudoers.d-nas-poweroff" /etc/sudoers.d/nas-poweroff
 visudo -c >/dev/null && echo "  sudoers valide."
-usermod -aG dialout "$NAS_USER" 2>/dev/null || true
 
 cat > "$APP_DIR/do-update.sh" <<'EOF'
 #!/bin/bash
@@ -228,34 +227,14 @@ python3 -m compileall -q "$APP_SRC/nas_server" >/dev/null \
   || { echo "zip invalide : code Python non compilable" >&2; exit 4; }
 DATA_ROOT="$(python3 -c 'import json;print(json.load(open("/etc/nas-server/config.json"))["data_root"])')"
 echo "[do-update] installation depuis $STAGE (LibreOffice inclus)"
+# Mode mise a jour : on n'arrete PAS le serveur (le code de /opt est remplace,
+# l'ancien processus continue de tourner) ; c'est le serveur qui lancera
+# lui-meme un « sudo reboot » quand l'installation sera terminee.
+export NAS_UPDATE_MODE=1
 exec bash "$APP_SRC/scripts/install_antix.sh" --with-libreoffice --data-root "$DATA_ROOT"
 EOF
 chmod 755 "$APP_DIR/do-update.sh"
 chown root:root "$APP_DIR/do-update.sh"
-
-step "6b/9 PlatformIO (flash ESP32 depuis la tour)"
-if command -v pio >/dev/null 2>&1 || python3 -m platformio --version >/dev/null 2>&1; then
-  echo "  PlatformIO déjà présent : $(pio --version 2>/dev/null || echo ok)."
-else
-  if ! python3 -m pip --version >/dev/null 2>&1; then
-    apt-get install -y -qq python3-pip >/dev/null 2>&1 || true
-  fi
-  PIO_OK=""
-  if python3 -m pip install -q platformio >/dev/null 2>&1 \
-     || python3 -m pip install -q --break-system-packages platformio >/dev/null 2>&1; then
-    PIO_OK=1
-  fi
-  if [ -n "$PIO_OK" ] && (command -v pio >/dev/null 2>&1 \
-      || python3 -m platformio --version >/dev/null 2>&1); then
-    echo "  PlatformIO installé ($(pio --version 2>/dev/null || echo module python))."
-    echo "  (sur un système 32 bits, le téléchargement des chaînes d'outils ESP32"
-    echo "   peut échouer : dans ce cas le flash depuis la tour est sauté et la mise"
-    echo "   à jour se poursuit — flashez alors depuis un autre PC, une seule fois.)"
-  else
-    warn "PlatformIO non installé : le flash ESP32 depuis la tour sera sauté."
-    warn "à la main plus tard : sudo python3 -m pip install --break-system-packages platformio"
-  fi
-fi
 
 step "7/9 Démarrage automatique au boot"
 install -m 755 "$SRC_DIR/init.d/nas-server" /etc/init.d/nas-server
@@ -268,12 +247,17 @@ fi
 echo "  OK"
 
 step "8/9 Premier lancement"
-/etc/init.d/nas-server restart || /etc/init.d/nas-server start
-sleep 3
-if /etc/init.d/nas-server status >/dev/null 2>&1; then
-  echo "  serveur démarré ✓"
+if [ "${NAS_UPDATE_MODE:-0}" = "1" ]; then
+  echo "  mise à jour : le serveur n'est PAS arrêté ; l'ordinateur redémarrera"
+  echo "  (sudo reboot) quand l'installation sera terminée."
 else
-  warn "le serveur n'a pas répondu — regardez /var/log/nas-server.log"
+  /etc/init.d/nas-server restart || /etc/init.d/nas-server start
+  sleep 3
+  if /etc/init.d/nas-server status >/dev/null 2>&1; then
+    echo "  serveur démarré ✓"
+  else
+    warn "le serveur n'a pas répondu — regardez /var/log/nas-server.log"
+  fi
 fi
 
 step "9/9 ESP32 : mot de passe unique + adresse + provisionnement"

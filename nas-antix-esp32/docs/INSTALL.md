@@ -96,7 +96,14 @@ bouton power. PC éteint pendant le branchement.
 
 ## Étape 3 — Flasher l'ESP32-S3
 
-Avec [PlatformIO](https://platformio.org/) (VS Code ou CLI) :
+La mise à jour courante se fait **par OTA depuis la tour** (voir « Mise à jour
+du logiciel NAS ») : la CI GitHub compile le firmware à chaque push et le zip
+du dépôt contient `esp32/firmware.bin` — la carte se met à jour toute seule
+par WiFi.
+
+Le tout premier flash (pour installer le firmware avec le support OTA) se fait
+depuis un ordinateur 64 bits avec [PlatformIO](https://platformio.org/) (VS
+Code ou CLI) :
 
 ```bash
 cd nas-antix-esp32/esp32
@@ -141,11 +148,12 @@ de la box ni de choisir une IP libre.
 7. **🔄 Mise à jour du logiciel NAS** : envoyez le zip du dépôt (GitHub →
    Code → Download ZIP) ou laissez le serveur le télécharger depuis GitHub.
    Le serveur dézippe, supprime le zip, vérifie le code, lance
-   l'installation (LibreOffice inclus), redémarre (~2-5 min), puis reflashe
-   l'ESP32 s'il est branché en USB. L'installateur installe PlatformIO tout
-   seul (étape 6b) ; sur un système 32 bits, si le téléchargement des
-   chaînes d'outils ESP32 échoue, le flash est sauté sans bloquer la mise à
-   jour (flashez alors depuis un autre PC, une seule fois).
+   l'installation (LibreOffice inclus, sans arrêter le serveur), **redémarre
+   l'ordinateur tout seul** (`sudo reboot`, ~2-5 min), puis met à
+   jour l'ESP32 **tout seul par OTA** (WiFi) : le firmware compilé par la CI
+   GitHub est inclus dans le zip (`esp32/firmware.bin`). Aucun câble ni
+   PlatformIO sur la tour. Si le zip ne contient pas encore de firmware
+   compilé, l'OTA est sautée sans bloquer la mise à jour.
 
 ## Comportements automatiques
 
