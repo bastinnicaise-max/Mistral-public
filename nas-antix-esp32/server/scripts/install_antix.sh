@@ -194,12 +194,44 @@ chmod 640 "$ETC_DIR/config.json"
 chown root:"$NAS_USER" "$ETC_DIR/config.json"
 
 step "6/9 Mot de passe du compte de service + sudoers"
-echo "nas:$ADMIN_PASS" | chpasswd || die "impossible de définir le mot de passe de $NAS_USER"
-echo "  le compte Linux « $NAS_USER » a le MÊME mot de passe que l'admin :"
-echo "  quand sudo demande « Mot de passe de $NAS_USER » (terminal admin),"
-echo "  tapez le mot de passe admin de l'interface NAS."
+PW_STATE="$(passwd -S "$NAS_USER" 2>/dev/null | awk '{print $2}')"
+if [ "$PW_STATE" = "P" ]; then
+  echo "  le compte Linux « $NAS_USER » possède déjà un mot de passe : INCHANGÉ."
+else
+  echo "nas:$ADMIN_PASS" | chpasswd || die "impossible de définir le mot de passe de $NAS_USER"
+  echo "  le compte Linux « $NAS_USER » a reçu le MÊME mot de passe que l'admin :"
+  echo "  quand sudo demande « Mot de passe de $NAS_USER » (terminal admin),"
+  echo "  tapez le mot de passe admin de l'interface NAS."
+  echo "  (il ne sera jamais écrasé par une réinstallation tant qu'il existe déjà.)"
+fi
 install -m 440 "$SRC_DIR/sudoers.d-nas-poweroff" /etc/sudoers.d/nas-poweroff
 visudo -c >/dev/null && echo "  sudoers valide."
+usermod -aG dialout "$NAS_USER" 2>/dev/null || true
+
+cat > "$APP_DIR/do-update.sh" <<'EOF'
+#!/bin/bash
+# ============================================================================
+#  Mise à jour logicielle du NAS — appelé UNIQUEMENT via :
+#      sudo -n /opt/nas-server/do-update.sh <dossier_extrait_du_zip>
+#  (whitelist sudoers : le serveur ne peut rien lancer d'autre en root)
+# ============================================================================
+set -euo pipefail
+STAGE="${1:-}"
+case "$STAGE" in
+  ""|"-") echo "usage: do-update.sh <dossier_extrait>" >&2; exit 2 ;;
+esac
+[ -d "$STAGE" ] || { echo "dossier introuvable : $STAGE" >&2; exit 2; }
+APP_SRC="$STAGE/server"
+[ -f "$APP_SRC/nas_server/app.py" ] || { echo "zip invalide : nas_server/app.py manquant" >&2; exit 3; }
+[ -f "$APP_SRC/scripts/install_antix.sh" ] || { echo "zip invalide : scripts/install_antix.sh manquant" >&2; exit 3; }
+python3 -m compileall -q "$APP_SRC/nas_server" >/dev/null \
+  || { echo "zip invalide : code Python non compilable" >&2; exit 4; }
+DATA_ROOT="$(python3 -c 'import json;print(json.load(open("/etc/nas-server/config.json"))["data_root"])')"
+echo "[do-update] installation depuis $STAGE (LibreOffice inclus)"
+exec bash "$APP_SRC/scripts/install_antix.sh" --with-libreoffice --data-root "$DATA_ROOT"
+EOF
+chmod 755 "$APP_DIR/do-update.sh"
+chown root:root "$APP_DIR/do-update.sh"
 
 step "7/9 Démarrage automatique au boot"
 install -m 755 "$SRC_DIR/init.d/nas-server" /etc/init.d/nas-server

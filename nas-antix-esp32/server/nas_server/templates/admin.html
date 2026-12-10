@@ -86,6 +86,18 @@
     </div>
 
     <div class="card wide">
+      <h3>🔄 Mise à jour du logiciel NAS</h3>
+      <p class="muted">Prenez le zip sur GitHub (bouton <b>Code → Download ZIP</b>) et envoyez-le ici, ou laissez le serveur le télécharger tout seul. Il le dézippe, supprime le zip, vérifie le code, lance l'installation (script complet, LibreOffice inclus), redémarre (~2-5 min), puis reflashe l'ESP32 s'il est branché en USB.</p>
+      <div class="toolbar wrap">
+        <input type="file" id="sysFile" accept=".zip" class="hidden">
+        <button id="btnSysUpload">📤 Envoyer un zip</button>
+        <input id="sysUrl" placeholder="URL du zip GitHub (vide = branche main)">
+        <button id="btnSysFetch">⬇️ Télécharger depuis GitHub et installer</button>
+      </div>
+      <div id="sysMsg" class="muted"></div>
+    </div>
+
+    <div class="card wide">
       <h3>🖥️ Terminal (admin)</h3>
       <div class="toolbar wrap">
         <button id="btnTermOpen">💻 Ouvrir le terminal</button>

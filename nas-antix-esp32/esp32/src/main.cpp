@@ -645,9 +645,10 @@ void registerRoutes() {
 // ---------------- setup / loop ----------------
 
 void setup() {
-  Serial.begin(115200);
+  // relais au repos AVANT TOUT : jamais d'appui parasite, même au démarrage
   pinMode(RELAY_PIN, OUTPUT);
   relayOff();
+  Serial.begin(115200);
   pinMode(LED_PIN, OUTPUT);
 
   loadConfig();

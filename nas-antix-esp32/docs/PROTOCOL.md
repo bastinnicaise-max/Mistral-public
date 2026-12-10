@@ -119,6 +119,25 @@ file vide → armement `/api/boot_delay` (45 s) → extinction propre →
 redémarrage par le relais → vérifications post-reboot → tâche terminée.
 Annulable à tout moment depuis le tableau de bord.
 
+## Mise à jour logicielle par zip (admin)
+
+L'admin envoie le zip du dépôt (GitHub → Code → Download ZIP) via
+`POST /api/admin/sysupdate/upload`, ou laisse le serveur le télécharger via
+`POST /api/admin/sysupdate/fetch` (URL github.com/codeload.github.com, par
+défaut la branche main). Statut : `GET /api/admin/sysupdate/status`.
+
+La tâche prioritaire `kind="sysupdate"` (priority 99) : télécharge si besoin →
+dézippe dans tmp → **supprime le zip** → vérifie la structure (server/nas_server,
+scripts/install_antix.sh, esp32/) et compile le code Python → lance en root
+`sudo -n /opt/nas-server/do-update.sh <dossier>` (whitelist sudoers ; le script
+valide puis exécute l'installateur complet avec `--with-libreoffice`) →
+l'installateur redémarre le service → au redémarrage, la tâche se conclut :
+**flash de l'ESP32 s'il est branché en USB** (pio requis, utilisateur `nas`
+membre de `dialout`), nettoyage, notification. Annulable tant que
+l'installation n'a pas commencé. Grâce au pull-down du relais (voir
+WIRING.md), le redémarrage de l'ESP32 pendant le flash ne presse jamais le
+bouton power du PC.
+
 ## Terminal admin (PTY)
 
 Endpoints (admin uniquement) : `POST /api/admin/terminal/open`,

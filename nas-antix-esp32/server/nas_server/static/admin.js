@@ -126,6 +126,18 @@ async function loadActivity() {
      <td>${a.action}</td><td class="muted">${a.detail || ""}</td></tr>`).join("");
 }
 
+async function loadSysUpdate() {
+  try {
+    const d = await api("/api/admin/sysupdate/status");
+    const bits = [];
+    if (d.last) bits.push("Dernière mise à jour : " + d.last);
+    bits.push(d.pio ? "platformio ✓" : "platformio absent (flash ESP32 sauté)");
+    bits.push(d.usb ? ("ESP32 détecté en USB (" + d.usb_port + ") ✓") : "pas de carte USB");
+    if (d.running) bits.push("⚠️ Mise à jour déjà en file/en cours");
+    $("#sysMsg").textContent = bits.join(" — ");
+  } catch (e) { /* silencieux */ }
+}
+
 let termId = null, termOffset = 0, termTimer = null;
 
 async function termOpen() {
@@ -178,6 +190,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const on = (sel, ev, fn) => { const el = $(sel); if (el) el[ev] = fn; };
   loadUsers().catch(() => {}); loadSettings().catch(() => {});
   loadAdminTasks().catch(() => {}); loadActivity().catch(() => {});
+  loadSysUpdate();
 
   on("#createUser", "onsubmit", async (e) => {
     e.preventDefault();
@@ -226,6 +239,30 @@ document.addEventListener("DOMContentLoaded", () => {
     const d = await api("/api/admin/update_ytdlp", { method: "POST" });
     toast("Mise à jour lancée (tâche #" + d.task_id + ") — elle passe devant toute la file.", "success");
     loadSettings();
+  });
+  on("#btnSysUpload", "onclick", () => $("#sysFile").click());
+  on("#sysFile", "onchange", async (e) => {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!confirm("Installer cette mise à jour ? Le serveur redémarrera (~2-5 min) et l'ESP32 sera reflasé s'il est branché en USB.")) return;
+    const fd = new FormData();
+    fd.append("zip", file);
+    try {
+      const r = await fetch("/api/admin/sysupdate/upload", { method: "POST", body: fd });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.message || d.error || ("Erreur " + r.status));
+      toast(d.note || ("Mise à jour lancée (tâche #" + d.task_id + ") — le serveur redémarrera à l'installation."), "success", 10000);
+    } catch (err) { toast("Échec de l'envoi : " + err.message, "error", 9000); }
+    loadSysUpdate(); loadAdminTasks();
+  });
+  on("#btnSysFetch", "onclick", async () => {
+    if (!confirm("Télécharger le zip depuis GitHub et l'installer ? Le serveur redémarrera (~2-5 min) et l'ESP32 sera reflasé s'il est branché en USB.")) return;
+    try {
+      const d = await api("/api/admin/sysupdate/fetch", { method: "POST", json: { url: $("#sysUrl").value.trim() } });
+      toast(d.note || ("Téléchargement + installation lancés (tâche #" + d.task_id + ")."), "success", 10000);
+    } catch (err) { /* toast déjà affiché */ }
+    loadSysUpdate(); loadAdminTasks();
   });
   on("#btnSelftest", "onclick", async () => {
     if (!confirm("Le test complet vérifie la communication ESP32 puis REDÉMARRE réellement le NAS via le relais (~2 min d'indisponibilité). Les tâches en cours attendent la fin du redémarrage. Continuer ?")) return;
