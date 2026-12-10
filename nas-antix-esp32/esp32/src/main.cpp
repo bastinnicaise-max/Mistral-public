@@ -13,7 +13,7 @@
 #include <ESPmDNS.h>
 #include <WebServer.h>
 #include <HTTPClient.h>
-#include <HTTPUpload.h>
+// HTTPUpload est declare dans WebServer.h (deja inclus) — pas d'en-tete separe
 #include <Update.h>
 #include <Preferences.h>
 #include <time.h>
