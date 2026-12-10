@@ -166,6 +166,8 @@ de la box ni de choisir une IP libre.
 | Redémarrage du serveur | Les tâches interrompues repartent automatiquement (notification à l'utilisateur) |
 | PC ne démarre pas | Nouvel appui après 10 min, puis 5 min, puis forçage 6 s et erreur affichée |
 | Quota dépassé | Restant affiché en négatif ; lectures/suppressions OK, ajouts bloqués |
+| Tâche terminée vue dans la liste | Supprimée de la liste 1 h après que son utilisateur l'a consultée |
+| Tâche terminée jamais vue | Supprimée 48 h après sa fin (timeout, la liste ne s'engorge pas) |
 
 ## Dépannage
 
