@@ -208,7 +208,11 @@ bool discoverPcViaMdns() {
   Serial.println("[mdns] recherche du serveur NAS sur le réseau (_nas-server._tcp)...");
   int n = MDNS.queryService("nas-server", "tcp");
   for (int i = 0; i < n; i++) {
-    IPAddress ip = MDNS.IP(i);
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+    IPAddress ip = MDNS.address(i);   // core 3.x : IP() renommee address()
+#else
+    IPAddress ip = MDNS.IP(i);        // core 2.x
+#endif
     int port = MDNS.port(i);
     if (ip == IPAddress(0, 0, 0, 0) || !port) continue;
     String url = "http://" + ip.toString() + ":" + String(port);
