@@ -1,6 +1,9 @@
 import os
 import pty
+import re
+import shutil
 import signal
+import subprocess
 import threading
 import time
 
@@ -359,6 +362,31 @@ _term_lock = threading.Lock()
 _term_next = [1]
 
 
+# Nettoyage de l'affichage : les programmes plein écran/apt envoient des
+# séquences d'échappement (couleurs, curseur, bracketed paste [?2004h/l…)
+# et des retours chariot seuls pour réécrire une ligne (barres de progression).
+# On retire les sequences ANSI et on transforme CRLF en LF ; les CR seuls
+# sont CONSERVES : c'est le navigateur qui les applique (reecriture ligne).
+TERM_ANSI_RE = re.compile(
+    rb"\x1b\[[0-9;?<=>!]*[ -/]*[@-~]"       # CSI : couleurs, curseur, ?2004h/l…
+    rb"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"   # OSC : titre de fenêtre…
+    rb"|\x1b[()][0-9A-B]"                    # sélection de jeu de caractères
+    rb"|\x1b[=>cM78]"                        # clavier, reset, save/restore
+)
+
+
+def _term_clean(data):
+    data = data.replace(b"\r\n", b"\n")
+    return TERM_ANSI_RE.sub(b"", data)
+
+
+# Terminaux graphiques capables d'afficher la fenêtre miroir sur l'écran du PC
+# (antiX). Le premier qui reste en vie 1,5 s est retenu ; sinon pas de miroir.
+TERM_MIRROR_CANDIDATES = ["xterm", "lxterminal", "roxterm", "xfce4-terminal",
+                          "sakura", "st", "urxvt", "terminator", "konsole",
+                          "mate-terminal", "gnome-terminal"]
+
+
 class _Term:
     def __init__(self):
         self.pid, self.fd = pty.fork()
@@ -372,22 +400,107 @@ class _Term:
         self.lock = threading.Lock()
         self.last = time.time()
         self.alive = True
+        # fermeture différée (commande en cours au moment de la fermeture) :
+        # close_deadline = date limite absolue (gros timeout : 1 h)
+        self.close_deadline = 0.0
+        # miroir sur l'écran du PC (fenêtre qui affiche la même chose que le web)
+        self.mirror_fd = None
+        self.mirror_proc = None
+        self.mirror_fifo = None
+        self._start_mirror()
         threading.Thread(target=self._reader, daemon=True).start()
 
+    # --- miroir écran physique ------------------------------------------------
+    def _start_mirror(self):
+        try:
+            term = next((shutil.which(c) for c in TERM_MIRROR_CANDIDATES
+                         if shutil.which(c)), None)
+            if not term:
+                return
+            fifo = "/tmp/nas-term-%d.fifo" % self.pid
+            if os.path.exists(fifo):
+                os.remove(fifo)
+            os.mkfifo(fifo, 0o600)
+            env = dict(os.environ)
+            env.setdefault("DISPLAY", ":0")
+            xa = os.path.expanduser("~/.Xauthority")
+            if os.path.isfile(xa):
+                env.setdefault("XAUTHORITY", xa)
+            # O_RDWR : l'ouverture ne bloque jamais même sans lecteur, et
+            # « cat fifo » reste en vie tant qu'on ne ferme pas ce descripteur
+            fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+            proc = subprocess.Popen(
+                [term, "-e", "cat", fifo], env=env,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(1.5)
+            if proc.poll() is not None:
+                # ce terminal ne connaît pas « -e cat fichier » : suivant
+                proc.wait()
+                os.close(fd)
+                os.remove(fifo)
+                return
+            self.mirror_fd = fd
+            self.mirror_proc = proc
+            self.mirror_fifo = fifo
+        except Exception:
+            self._stop_mirror()
+
+    def _stop_mirror(self):
+        # fermer le descripteur -> EOF -> « cat » se termine -> la fenêtre
+        # graphique se ferme toute seule ; on force à 10 s au cas où
+        if self.mirror_fd is not None:
+            try:
+                os.close(self.mirror_fd)
+            except OSError:
+                pass
+            self.mirror_fd = None
+        if self.mirror_fifo:
+            try:
+                os.remove(self.mirror_fifo)
+            except OSError:
+                pass
+            self.mirror_fifo = None
+        if self.mirror_proc is not None:
+            proc, self.mirror_proc = self.mirror_proc, None
+            def _kill():
+                try:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait()
+                except Exception:
+                    pass
+            threading.Timer(10, _kill).start()
+
+    # --- flux -----------------------------------------------------------------
     def _reader(self):
         try:
             while self.alive:
                 data = os.read(self.fd, 4096)
                 if not data:
                     break
+                clean = _term_clean(data)
                 with self.lock:
-                    self.buf.extend(data)
+                    self.buf.extend(clean)
                     if len(self.buf) > TERM_BUF_MAX:
                         del self.buf[:len(self.buf) - TERM_BUF_MAX]
                     self.last = time.time()
+                self._mirror_write(clean)
         except OSError:
             pass
         self.alive = False
+
+    def _mirror_write(self, clean):
+        if self.mirror_fd is None or not clean:
+            return
+        try:
+            os.write(self.mirror_fd, clean)
+        except OSError:
+            # fenêtre fermée par l'utilisateur : on arrête d'écrire dessus
+            try:
+                os.close(self.mirror_fd)
+            except OSError:
+                pass
+            self.mirror_fd = None
 
     def read(self, offset):
         with self.lock:
@@ -404,8 +517,22 @@ class _Term:
             self.alive = False
             return False
 
+    def request_close(self):
+        """Fermeture demandée depuis le web. Si une commande est en cours
+        (sortie fraîche), on DIFFÈRE : la fenêtre miroir et la session
+        restent en vie jusqu'à 60 s d'inactivité, avec un gros timeout
+        absolu d'une heure."""
+        with self.lock:
+            busy = (time.time() - self.last) < 3.0
+        if busy and not self.close_deadline:
+            self.close_deadline = time.time() + 3600
+            return False   # reporté
+        self.close()
+        return True
+
     def close(self):
         self.alive = False
+        self._stop_mirror()
         try:
             os.kill(self.pid, signal.SIGHUP)
         except (OSError, ProcessLookupError):
@@ -414,6 +541,44 @@ class _Term:
             os.close(self.fd)
         except OSError:
             pass
+
+
+def _term_watchdog():
+    """Vigile hors requêtes : purge des sessions mortes/inactives et
+    application des fermetures différées (commande en cours)."""
+    while True:
+        time.sleep(10)
+        now = time.time()
+        victims = []
+        victims_terms = []
+        with _term_lock:
+            for k, t in list(_terminals.items()):
+                with t.lock:
+                    idle = now - t.last
+                if not t.alive or idle > TERM_IDLE_MAX:
+                    victims.append(k)
+                elif t.close_deadline and (idle > 60 or now >= t.close_deadline):
+                    victims.append(k)
+                else:
+                    continue
+                # on collecte l'objet AVANT le pop (sinon close() est perdu)
+                victims_terms.append(_terminals.pop(k, None))
+        # close() hors du lock : il peut etre long (kill, fifo...)
+        for t in victims_terms:
+            if t:
+                t.close()
+
+
+_term_watchdog_started = False
+_term_watchdog_lock = threading.Lock()
+
+
+def _ensure_term_watchdog():
+    global _term_watchdog_started
+    with _term_watchdog_lock:
+        if not _term_watchdog_started:
+            _term_watchdog_started = True
+            threading.Thread(target=_term_watchdog, daemon=True).start()
 
 
 def _term_reap():
@@ -438,6 +603,7 @@ def terminal_open():
         tid = _term_next[0]
         _term_next[0] += 1
         _terminals[tid] = term
+    _ensure_term_watchdog()
     return jsonify({"ok": True, "id": tid, "offset": 0, "data": ""})
 
 
@@ -474,8 +640,13 @@ def terminal_write():
 def terminal_close():
     _need_admin()
     tid = int((request.json or {}).get("id", 0))
+    deferred = False
     with _term_lock:
-        term = _terminals.pop(tid, None)
-    if term:
+        term = _terminals.get(tid)
+        if term is not None:
+            deferred = not term.request_close()
+            if not deferred:
+                _terminals.pop(tid, None)
+    if term is not None and not deferred:
         term.close()
-    return jsonify({"ok": True})
+    return jsonify({"ok": True, "deferred": deferred})

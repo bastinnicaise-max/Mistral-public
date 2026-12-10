@@ -200,10 +200,29 @@ async function loadSysUpdate() {
 }
 
 let termId = null, termOffset = 0, termTimer = null;
+let termText = "";
+
+// Mini-émulateur : les codes ANSI sont déjà retirés côté serveur, il reste
+// à appliquer les CR seuls (réécriture de la ligne courante : barres apt,
+// « Reading package lists... ») et les backspaces.
+function termApply(chunk) {
+  for (const ch of chunk) {
+    if (ch === "\r") {
+      const i = termText.lastIndexOf("\n");
+      termText = termText.slice(0, i + 1);
+    } else if (ch === "\b") {
+      const i = termText.lastIndexOf("\n");
+      if (termText.length > i + 1) termText = termText.slice(0, -1);
+    } else {
+      termText += ch;
+    }
+  }
+  if (termText.length > 400000) termText = termText.slice(-200000);
+}
 
 async function termOpen() {
   const d = await api("/api/admin/terminal/open", { method: "POST" });
-  termId = d.id; termOffset = 0;
+  termId = d.id; termOffset = 0; termText = "";
   const pre = $("#termOut");
   pre.textContent = ""; pre.classList.remove("hidden");
   $("#termIn").classList.remove("hidden");
@@ -217,20 +236,40 @@ async function termPoll() {
     const d = await api("/api/admin/terminal/read?id=" + termId + "&offset=" + termOffset);
     if (d.data) {
       const pre = $("#termOut");
-      pre.textContent += d.data;
+      termApply(d.data);
+      pre.textContent = termText;
       pre.scrollTop = pre.scrollHeight;
     }
     termOffset = d.offset;
     if (!d.alive) { termStop(); toast("Terminal fermé.", "info"); }
   } catch (e) { termStop(); }
 }
-function termStop() {
+async function termStop() {
   if (termTimer) { clearInterval(termTimer); termTimer = null; }
   const id = termId;
   termId = null;
-  if (id !== null) api("/api/admin/terminal/close", { method: "POST", json: { id } }).catch(() => {});
+  if (id !== null) {
+    try {
+      const d = await api("/api/admin/terminal/close", { method: "POST", json: { id } });
+      if (d.deferred) {
+        toast("Commande en cours : fermeture reportée (60 s après la fin, max 1 h).", "info");
+      }
+    } catch (e) { /* session déjà fermée */ }
+  }
   $("#btnTermOpen").textContent = "💻 Ouvrir le terminal";
 }
+
+// Onglet/page fermée : on prévient le serveur (fermeture différée si une
+// commande tourne). sendBeacon survit à la fermeture de la page.
+window.addEventListener("pagehide", () => {
+  if (termId === null) return;
+  const id = termId;
+  termId = null;
+  try {
+    navigator.sendBeacon("/api/admin/terminal/close",
+      new Blob([JSON.stringify({ id })], { type: "application/json" }));
+  } catch (e) { /* rien de plus à faire */ }
+});
 function termSend() {
   const input = $("#termIn");
   const line = input.value;
