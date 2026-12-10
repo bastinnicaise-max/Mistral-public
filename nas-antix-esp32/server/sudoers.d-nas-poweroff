@@ -5,3 +5,4 @@ nas ALL=(ALL) NOPASSWD: /sbin/poweroff, /sbin/shutdown, /usr/sbin/poweroff, /usr
 nas ALL=(ALL) NOPASSWD: /usr/bin/apt-get install -y --only-upgrade yt-dlp
 nas ALL=(ALL) NOPASSWD: /usr/bin/apt-get install -y yt-dlp
 nas ALL=(ALL) NOPASSWD: /usr/bin/python3 -m pip install --upgrade yt-dlp
+nas ALL=(ALL) NOPASSWD: /opt/nas-server/do-update.sh

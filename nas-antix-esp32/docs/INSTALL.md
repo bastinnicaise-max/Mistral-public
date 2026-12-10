@@ -132,11 +132,18 @@ de la box ni de choisir une IP libre.
    du serveur : l'installateur l'aligne sur le mot de passe admin de
    l'interface. Si vous changez le mot de passe admin dans l'interface,
    relancez l'installateur (ou `echo "nas:NOUVEAU" | sudo chpasswd`) pour
-   réaligner.
+   réaligner. L'installateur ne modifie jamais un mot de passe Linux déjà
+   existant sur le compte « nas » : il ne le pose que la première fois.
 6. **🧪 Test complet** : vérifie communication ESP32, ffmpeg, disque, base,
    puis **redémarre réellement le NAS via le relais** (~2 min
    d'indisponibilité). Il attend que la file de tâches soit vide avant de
    redémarrer ; les tâches en cours ne sont jamais tuées.
+7. **🔄 Mise à jour du logiciel NAS** : envoyez le zip du dépôt (GitHub →
+   Code → Download ZIP) ou laissez le serveur le télécharger depuis GitHub.
+   Le serveur dézippe, supprime le zip, vérifie le code, lance
+   l'installation (LibreOffice inclus), redémarre (~2-5 min), puis reflashe
+   l'ESP32 s'il est branché en USB (platformio doit être installé pour
+   l'utilisateur `nas`).
 
 ## Comportements automatiques
 

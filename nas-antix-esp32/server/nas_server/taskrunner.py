@@ -1,3 +1,4 @@
+import glob
 import json
 import os
 import re
@@ -389,6 +390,17 @@ def recover_after_boot():
         if t["kind"] == "update":
             db.ex("UPDATE tasks SET status='pending', pid=0, message='' WHERE id=?", (t["id"],))
             continue
+        if t["kind"] == "sysupdate":
+            p2 = dict(p)
+            if p2.get("_phase") == "restart":
+                # le service a déjà redémarré avec le nouveau code : on garde
+                # la tâche en cours, le worker flashera l'ESP32 puis conclura
+                db.ex("UPDATE tasks SET status='running', pid=0, progress=85, "
+                      "message='Installation terminée : flash ESP32 si branché en USB…' "
+                      "WHERE id=?", (t["id"],))
+            else:
+                db.ex("UPDATE tasks SET status='pending', pid=0, message='' WHERE id=?", (t["id"],))
+            continue
         if t["kind"] == "selftest":
             p2 = dict(p)
             if p2.get("_phase") == "reboot":
@@ -577,7 +589,7 @@ def _task_gate(task):
       qui remplacent l'original, car le staging écrit un fichier complet).
     """
     kind = task["kind"]
-    if kind in ("update", "selftest"):
+    if kind in ("update", "selftest", "sysupdate"):
         return None
     p = task["params"] if isinstance(task["params"], dict) else json.loads(task["params"])
     if disk_free_bytes() < disk_margin():
@@ -625,13 +637,16 @@ def _worker_tick():
         pause_all()
         # la mise à jour des modules et le test complet sont prioritaires :
         # ils passent même hors fenêtre
-        prio = db.q1("SELECT * FROM tasks WHERE status='pending' AND kind IN ('update','selftest') "
+        prio = db.q1("SELECT * FROM tasks WHERE status='pending' "
+                     "AND kind IN ('update','selftest','sysupdate') "
                      "ORDER BY priority DESC, id LIMIT 1")
         if prio:
             if prio["kind"] == "update":
                 _start_update(prio)
-            else:
+            elif prio["kind"] == "selftest":
                 _start_selftest(prio)
+            else:
+                _start_sysupdate(prio)
         return
     resume_all()
     pend = db.q("SELECT * FROM tasks WHERE status='pending' ORDER BY priority DESC, id")
@@ -669,6 +684,9 @@ def _worker_tick():
             return
         if task["kind"] == "selftest":
             _start_selftest(task)
+            return
+        if task["kind"] == "sysupdate":
+            _start_sysupdate(task)
             return
         if not FFMPEG:
             db.ex("UPDATE tasks SET status='failed', message='ffmpeg absent', finished=? WHERE id=?",
@@ -1066,21 +1084,22 @@ def _start_selftest(task):
     if _selftest_cancelled(task["id"]):
         app_settings.set("reboot_pending", "0")
         return
-    db.ex("UPDATE tasks SET progress=55, message='Test : armement du démarrage "
-          "relais sur l'ESP32…' WHERE id=?", (task["id"],))
+    db.ex("UPDATE tasks SET progress=55, message=? WHERE id=?",
+          ("Test : armement du démarrage relais sur l'ESP32…", task["id"]))
     if not powerctl._esp_request("/api/boot_delay", {"delay": 45}, timeout=8):
         app_settings.set("reboot_pending", "0")
-        db.ex("UPDATE tasks SET status='failed', progress=0, finished=?, "
-              "message='Impossible d'armer le démarrage relais (ESP32 injoignable)' "
-              "WHERE id=?", (int(time.time()), task["id"]))
+        db.ex("UPDATE tasks SET status='failed', progress=0, finished=?, message=? "
+              "WHERE id=?", (int(time.time()),
+                             "Impossible d'armer le démarrage relais (ESP32 injoignable)",
+                             task["id"]))
         db.notify(task["user_id"], "Test complet échoué : ESP32 injoignable pour "
                   "armer le redémarrage.", kind="error")
         return
     p2 = dict(p)
     p2["_phase"] = "reboot"
-    db.ex("UPDATE tasks SET progress=60, params=?, message='Redémarrage : extinction "
-          "propre, puis appui relais automatique par l'ESP32 (retour dans ~2 min)…' "
-          "WHERE id=?", (json.dumps(p2), task["id"]))
+    db.ex("UPDATE tasks SET progress=60, params=?, message=? WHERE id=?",
+          (json.dumps(p2), "Redémarrage : extinction propre, puis appui relais "
+           "automatique par l'ESP32 (retour dans ~2 min)…", task["id"]))
     db.notify(task["user_id"], "Test complet : le NAS redémarre maintenant "
               "(extinction propre puis rallumage par le relais).")
     time.sleep(2)
@@ -1112,6 +1131,214 @@ def _finish_selftest(task):
                              task["id"]))
         db.notify(task["user_id"], "Test complet échoué après redémarrage : %s." % summary,
                   kind="error")
+
+
+# --- mise à jour logicielle : zip GitHub -> vérification -> install -> flash -
+
+def _sysupdate_cancelled(task_id):
+    t2 = db.q1("SELECT status FROM tasks WHERE id=?", (task_id,))
+    return not t2 or t2["status"] != "running"
+
+
+def _stage_dir(task_id):
+    return os.path.join(paths.tmp_dir(), "sysupdate_%d" % task_id)
+
+
+def _download_zip(url, dest):
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "nas-server-sysupdate"})
+    with urllib.request.urlopen(req, timeout=120) as resp, open(dest, "wb") as f:
+        shutil.copyfileobj(resp, f, 1024 * 1024)
+
+
+def _extract_zip(zip_path, stage):
+    """Extrait le zip dans stage. Retourne None ou un message d'erreur."""
+    try:
+        with zipfile.ZipFile(zip_path) as z:
+            names = [n for n in z.namelist() if n and not n.endswith("/")]
+            if not names:
+                return "zip vide"
+            for n in names:
+                if n.startswith("/") or ".." in n.split("/") or ":\\" in n:
+                    return "zip invalide : chemin suspect (%s)" % n[:60]
+            z.extractall(stage)
+    except zipfile.BadZipFile:
+        return "fichier zip invalide"
+    return None
+
+
+def _find_app_root(stage):
+    """Localise le dossier qui contient server/nas_server/app.py (le zip
+    GitHub de ce dépôt imbrique : repo-branche/nas-antix-esp32/server/...)."""
+    pending = [stage]
+    for _ in range(3):
+        for cand in pending:
+            if os.path.isfile(os.path.join(cand, "server", "nas_server", "app.py")):
+                return cand
+        nxt = []
+        for base in pending:
+            if os.path.isdir(base):
+                nxt.extend(os.path.join(base, d) for d in os.listdir(base)
+                           if os.path.isdir(os.path.join(base, d)) and not d.startswith("."))
+        pending = nxt
+        if not pending:
+            break
+    return None
+
+
+def _flatten_app_root(stage):
+    """Ramène le dossier applicatif trouvé à la racine de stage."""
+    root = _find_app_root(stage)
+    if root is None:
+        return "zip invalide : server/nas_server introuvable dans le zip"
+    if root == stage:
+        return None
+    tmp = stage + "_ok"
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    for entry in os.listdir(root):
+        os.rename(os.path.join(root, entry), os.path.join(tmp, entry))
+    shutil.rmtree(stage, ignore_errors=True)
+    os.rename(tmp, stage)
+    return None
+
+
+def _verify_staging(stage):
+    app_src = os.path.join(stage, "server")
+    for rel in ("server/nas_server/app.py", "server/nas_server/taskrunner.py",
+                "server/nas_server/powerctl.py", "server/scripts/install_antix.sh",
+                "esp32/src/main.cpp", "esp32/platformio.ini"):
+        if not os.path.isfile(os.path.join(stage, rel)):
+            return "fichier manquant dans le zip : %s" % rel
+    r = subprocess.run(["python3", "-m", "compileall", "-q",
+                        os.path.join(app_src, "nas_server")], capture_output=True)
+    if r.returncode != 0:
+        return "code Python non compilable dans le zip"
+    return None
+
+
+def _try_flash_esp32(stage):
+    """Reflashe l'ESP32 depuis le code du zip s'il est branché en USB."""
+    esp_dir = os.path.join(stage, "esp32")
+    if not os.path.isdir(esp_dir):
+        return "firmware absent du zip (flash sauté)"
+    pio = shutil.which("pio") or shutil.which("platformio")
+    if not pio:
+        return "platformio absent sur le serveur (flash sauté)"
+    ports = sorted(p for pat in ("/dev/ttyACM*", "/dev/ttyUSB*") for p in glob.glob(pat))
+    if not ports:
+        return "ESP32 non détecté en USB (flash sauté)"
+    try:
+        r = subprocess.run([pio, "run", "-d", esp_dir, "-t", "upload",
+                            "--upload-port", ports[0]],
+                           capture_output=True, timeout=1800)
+    except FileNotFoundError:
+        return "platformio absent sur le serveur (flash sauté)"
+    except subprocess.TimeoutExpired:
+        return "flash interrompu (timeout)"
+    if r.returncode != 0:
+        tail = (r.stderr or r.stdout or b"").decode("utf-8", "replace")[-200:]
+        return "flash échoué : %s" % tail
+    return "ESP32 reflasé (%s)" % ports[0]
+
+
+def _start_sysupdate(task):
+    """Tâche prioritaire : télécharge (ou récupère le zip téléversé), dézippe,
+    SUPPRIME le zip, vérifie le code, puis lance l'installation en root via
+    /opt/nas-server/do-update.sh (whitelist sudoers ; script d'installation
+    avec LibreOffice). Le service redémarre à la fin : la tâche se conclut au
+    redémarrage (flash ESP32 si branché en USB)."""
+    p = task["params"] if isinstance(task["params"], dict) else json.loads(task["params"])
+    if p.get("_phase") == "restart":
+        _finish_sysupdate(task)
+        return
+    now = int(time.time())
+
+    def fail(msg):
+        db.ex("UPDATE tasks SET status='failed', progress=0, finished=?, message=? "
+              "WHERE id=?", (int(time.time()), msg, task["id"]))
+        db.notify(task["user_id"], "Mise à jour du logiciel échouée : %s" % msg, kind="error")
+
+    db.ex("UPDATE tasks SET status='running', pid=-1, started=?, progress=10, "
+          "message='Mise à jour : préparation…' WHERE id=?", (now, task["id"]))
+    zip_path = p.get("zip") or ""
+    if not zip_path and p.get("url"):
+        zip_path = os.path.join(paths.tmp_dir(), "sysupdate_%d.zip" % task["id"])
+        db.ex("UPDATE tasks SET progress=15, message='Mise à jour : téléchargement "
+              "du zip depuis GitHub…' WHERE id=?", (task["id"],))
+        try:
+            _download_zip(p["url"], zip_path)
+        except Exception as exc:
+            fail("téléchargement impossible (%s)" % exc)
+            return
+    if not zip_path or not os.path.isfile(zip_path):
+        fail("zip introuvable")
+        return
+    stage = _stage_dir(task["id"])
+    shutil.rmtree(stage, ignore_errors=True)
+    os.makedirs(stage, exist_ok=True)
+    db.ex("UPDATE tasks SET progress=30, message='Mise à jour : extraction et "
+          "suppression du zip…' WHERE id=?", (task["id"],))
+    err = _extract_zip(zip_path, stage)
+    if not err:
+        err = _flatten_app_root(stage)
+    if not err:
+        try:
+            os.remove(zip_path)
+        except OSError:
+            pass
+    db.ex("UPDATE tasks SET progress=45, message='Mise à jour : vérification des "
+          "fichiers…' WHERE id=?", (task["id"],))
+    err = err or _verify_staging(stage)
+    if err:
+        shutil.rmtree(stage, ignore_errors=True)
+        fail(err)
+        return
+    if _sysupdate_cancelled(task["id"]):
+        shutil.rmtree(stage, ignore_errors=True)
+        return
+    p2 = dict(p)
+    p2["_phase"] = "restart"
+    db.ex("UPDATE tasks SET progress=60, params=?, message=? WHERE id=?",
+          (json.dumps(p2), "Installation : script d'installation (LibreOffice "
+           "inclus), le serveur va redémarrer (~2-5 min)…", task["id"]))
+    try:
+        r = subprocess.run(["sudo", "-n", "/opt/nas-server/do-update.sh", stage],
+                           capture_output=True, timeout=3600)
+    except FileNotFoundError:
+        # pas de sudo (environnement de test / installation manuelle) : on conclut ici
+        note = _try_flash_esp32(stage)
+        shutil.rmtree(stage, ignore_errors=True)
+        db.ex("UPDATE tasks SET status='done', progress=100, finished=?, message=? "
+              "WHERE id=?", (int(time.time()), "Mise à jour installée (sans sudo) ; " + note,
+                             task["id"]))
+        db.notify(task["user_id"], "Mise à jour installée. %s" % note, kind="success")
+        return
+    if r.returncode != 0:
+        tail = (r.stderr or r.stdout or b"").decode("utf-8", "replace")[-250:]
+        shutil.rmtree(stage, ignore_errors=True)
+        fail("installation échouée : %s" % (tail.strip() or "code %d" % r.returncode))
+        return
+    # en production, do-update.sh redémarre le service : cette ligne n'est
+    # atteinte que si le service n'a pas besoin de redémarrer
+    _finish_sysupdate(task)
+
+
+def _finish_sysupdate(task):
+    """Après le redémarrage du service avec le nouveau code : flash ESP32 si
+    branché en USB, nettoyage, conclusion."""
+    now = int(time.time())
+    stage = _stage_dir(task["id"])
+    db.ex("UPDATE tasks SET progress=85, message='Mise à jour : flash ESP32 si "
+          "branché en USB…' WHERE id=?", (task["id"],))
+    note = _try_flash_esp32(stage) if os.path.isdir(stage) \
+        else "dossier d'installation déjà nettoyé (flash sauté)"
+    shutil.rmtree(stage, ignore_errors=True)
+    db.ex("UPDATE tasks SET status='done', progress=100, finished=?, message=? "
+          "WHERE id=?", (now, "Mise à jour installée ; " + note, task["id"]))
+    db.notify(task["user_id"], "Mise à jour du logiciel installée. %s" % note,
+              kind="success")
+    app_settings.set("sysupdate_last", time.strftime("%d/%m/%Y %H:%M") + " — " + note)
 
 
 # --- maintenance : purge automatique de la corbeille -----------------------

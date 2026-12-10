@@ -27,7 +27,13 @@
 
 // --- Relais (module 5 V, contact sec sur les pins PWR_SW de la carte mère) ---
 #define RELAY_PIN           5        // GPIO sûr sur ESP32-S3 (éviter 0,3,19,20,26-32,35-37,45,46)
-#define RELAY_ACTIVE_LOW    1        // 1 = module relais déclenché à l'état BAS (cas le plus courant)
+#define RELAY_ACTIVE_LOW    0        // 0 = module relais déclenché à l'état HAUT (IN HIGH = contact
+                                     //     fermé COM-NO). Repos = IN LOW : au repos OU pendant un
+                                     //     flash/reset (broche flottante), le relais reste RELÂCHÉ.
+                                     //     Câblez le bouton power sur **NO** et ajoutez une
+                                     //     résistance 10 kΩ entre IN et GND (tire IN vers LOW
+                                     //     pendant que la carte est en reset : aucun appui
+                                     //     parasite au boot ni pendant le flashage).
 
 // --- Simulation du bouton power ---
 #define PRESS_MS            600      // appui court = démarrage

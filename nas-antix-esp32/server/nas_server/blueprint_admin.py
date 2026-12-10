@@ -255,6 +255,68 @@ def selftest():
     return jsonify({"ok": True, "task_id": task_id})
 
 
+# --- mise à jour logicielle (zip GitHub -> installation -> flash ESP32) ----
+
+GITHUB_ZIP_DEFAULT = "https://github.com/bastinnicaise-max/Mistral-public/archive/refs/heads/main.zip"
+
+
+def _sysupdate_dup():
+    return db.q1("SELECT id FROM tasks WHERE kind='sysupdate' "
+                 "AND status IN ('pending','running')")
+
+
+@bp.route("/sysupdate/status")
+def sysupdate_status():
+    _need_admin()
+    import shutil as _shutil
+    import glob as _glob
+    ports = sorted(p for pat in ("/dev/ttyACM*", "/dev/ttyUSB*") for p in _glob.glob(pat))
+    return jsonify({
+        "last": app_settings.get("sysupdate_last") or "",
+        "pio": bool(_shutil.which("pio") or _shutil.which("platformio")),
+        "usb": bool(ports),
+        "usb_port": ports[0] if ports else "",
+        "running": bool(_sysupdate_dup()),
+        "default_url": GITHUB_ZIP_DEFAULT,
+    })
+
+
+@bp.route("/sysupdate/upload", methods=["POST"])
+def sysupdate_upload():
+    admin = _need_admin()
+    if _sysupdate_dup():
+        return jsonify({"ok": True, "note": "une mise à jour est déjà en file/en cours"})
+    f = request.files.get("zip")
+    if f is None or not f.filename.lower().endswith(".zip"):
+        abort(400)
+    os.makedirs(paths.tmp_dir(), exist_ok=True)
+    dest = os.path.join(paths.tmp_dir(), "sysupdate_%d.zip" % int(time.time() * 1000))
+    f.save(dest)
+    if os.path.getsize(dest) < 1000:
+        os.remove(dest)
+        abort(400)
+    task_id = taskrunner.create_task(admin, "sysupdate", {"zip": dest, "name": f.filename},
+                                     "mise à jour logiciel", priority=99)
+    db.log_activity(admin["id"], "sysupdate", "tâche #%d (%s)" % (task_id, f.filename))
+    return jsonify({"ok": True, "task_id": task_id})
+
+
+@bp.route("/sysupdate/fetch", methods=["POST"])
+def sysupdate_fetch():
+    admin = _need_admin()
+    if _sysupdate_dup():
+        return jsonify({"ok": True, "note": "une mise à jour est déjà en file/en cours"})
+    url = ((request.json or {}).get("url") or "").strip() or GITHUB_ZIP_DEFAULT
+    from urllib.parse import urlsplit
+    host = (urlsplit(url).hostname or "").lower()
+    if host not in ("github.com", "www.github.com", "codeload.github.com"):
+        abort(400)
+    task_id = taskrunner.create_task(admin, "sysupdate", {"url": url},
+                                     "mise à jour logiciel", priority=99)
+    db.log_activity(admin["id"], "sysupdate", "tâche #%d (%s)" % (task_id, url))
+    return jsonify({"ok": True, "task_id": task_id})
+
+
 # --- terminal interactif (PTY réel, admin uniquement) ----------------------
 
 TERM_IDLE_MAX = 15 * 60

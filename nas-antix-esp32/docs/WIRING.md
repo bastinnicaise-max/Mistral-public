@@ -27,7 +27,7 @@ fonctionner normalement.
 |---|---|---|
 | **VCC** | ESP32 **5V** (pin `VIN`/`5V`) | La bobine du relais est alimentée par l'USB. Un module avec optocoupleur/transistor est recommandé (c'est le cas des modules bleus classiques à 2-3 €). |
 | **GND** | ESP32 **GND** | Masse commune ESP32/relais. |
-| **IN** | ESP32 **GPIO 5** | Configurable dans `esp32/include/config.h` (`RELAY_PIN`). |
+| **IN** | ESP32 **GPIO 5** | Configurable dans `esp32/include/config.h` (`RELAY_PIN`). Ajoutez une **résistance 10 kΩ entre IN et GND** (voir « Pourquoi le pull-down »). |
 | **COM** | Une des 2 broches **PWR_BTN** du header F_PANEL de la carte mère | Aucune polarité : le contact sec ne dépend pas du sens. |
 | **NO** (Normally Open) | L'autre broche **PWR_BTN** | Utiliser **NO**, pas NC ! (NC maintiendrait le bouton « appuyé » en permanence.) |
 
@@ -52,8 +52,22 @@ allumée = PC détecté en ligne.
 1. **Relais à contact sec obligatoire** : le module doit être du type « 1 canal
    5 V avec sortie relais électromécanique » (bornes COM/NO/NC visibles). Un
    simple module à transistor sans relais ne peut pas simuler le bouton.
-2. **Contact NO** : si le PC démarre dès que l'ESP32 est alimenté, vous êtes sur
-   le contact NC — inverser COM/NO.
+2. **Contact NO + pull-down** : le firmware pilote le module en logique
+   **active haut** (`RELAY_ACTIVE_LOW 0` dans `config.h`) : au repos, IN est à
+   LOW, le relais est relâché, le contact NO est ouvert — aucun appui. Si le
+   PC démarre dès que l'ESP32 est alimenté, vérifiez la résistance 10 kΩ
+   IN↔GND et que vous êtes bien sur NO (pas NC).
+
+## Pourquoi le pull-down (10 kΩ entre IN et GND)
+
+Pendant un flash USB, une mise à jour du firmware, ou simplement entre le
+moment où la carte s'alimente et le début du programme, GPIO 5 est **en
+haute impédance** (broche flottante). Sans pull-down, elle peut flotter vers
+HIGH : le relais s'enclencherait et "appuierait" sur le bouton power au pire
+moment (pendant le flash ou au boot). La résistance tire IN vers LOW en
+permanence quand la broche n'est pas pilotée : le relais reste relâché. Le
+contact NO garantit en plus qu'un relâchement = circuit ouvert = aucun appui :
+la sécurité est doublée.
 3. **Durée d'appui** : impulsion de 600 ms pour allumer (`PRESS_MS`), 6 s
    maintenues pour l'arrêt forcé (`HOLD_MS`). Réglables dans `config.h`.
 4. Éteindre le PC **manuellement** reste possible avec le bouton d'origine ou
