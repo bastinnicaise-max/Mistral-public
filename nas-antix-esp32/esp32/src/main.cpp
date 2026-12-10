@@ -37,6 +37,12 @@ enum BootPhase { BOOT_NONE, BOOT_WAIT1, BOOT_WAIT2, BOOT_FORCE };
 BootPhase bootPhase = BOOT_NONE;
 uint32_t bootDeadline = 0;
 uint32_t lastPoll = 0;
+// apprentissage du temps de démarrage du PC : durée des 3 derniers allumages
+// (déclenchés par l'ESP32), moyenne + 1 min de marge = attente avant rappui
+int bootSamples[3] = {0, 0, 0};
+int bootSampleCount = 0;
+uint32_t bootStartMs = 0;   // heure du dernier appui (chrono affiché sur la page)
+int bootTotalSec = 0;       // attente totale retenue pour l'essai en cours
 uint32_t lastWakeCheck = 0;
 int lastTriggerDay = -1;
 String lastRegisteredIP;
@@ -91,6 +97,13 @@ void loadConfig() {
   wakeHour = prefs.getInt("wakeH", DEFAULT_WAKE_HOUR);
   wakeMin = prefs.getInt("wakeM", DEFAULT_WAKE_MIN);
   wifiConfigured = prefs.getBool("cfg", false);
+  bootSampleCount = (int)prefs.getUChar("btN", 0);
+  if (bootSampleCount < 0 || bootSampleCount > 3) bootSampleCount = 0;
+  for (int i = 0; i < bootSampleCount; i++) {
+    char k[8];
+    snprintf(k, sizeof(k), "bt%d", i);
+    bootSamples[i] = prefs.getInt(k, 0);
+  }
   prefs.end();
   Serial.printf("[config] ssid='%s' espip='%s' admin pass=%d caractères\n",
                 wifiSsid, espIp, (int)strlen(adminPass));
@@ -213,19 +226,54 @@ bool discoverPcViaMdns() {
 
 // ---------------- séquence de démarrage ----------------
 
+int expectedBootSec() {
+  // sans historique : ancien comportement (10 min) + 1 min de marge ;
+  // sinon : moyenne des 3 derniers démarrages + 1 min, bornée 3-30 min
+  if (bootSampleCount <= 0) return BOOT_WAIT_1_MIN * 60 + 60;
+  long sum = 0;
+  for (int i = 0; i < bootSampleCount && i < 3; i++) sum += bootSamples[i];
+  int avg = (int)(sum / (bootSampleCount < 3 ? bootSampleCount : 3));
+  int v = avg + 60;
+  if (v < 180) v = 180;
+  if (v > 1800) v = 1800;
+  return v;
+}
+
+void recordBootSample(int secs) {
+  if (secs < 15 || secs > 3600) return;   // mesure aberrante : ignorée
+  for (int i = 2; i > 0; i--) bootSamples[i] = bootSamples[i - 1];
+  bootSamples[0] = secs;
+  if (bootSampleCount < 3) bootSampleCount++;
+  if (prefs.begin("nas", false)) {
+    for (int i = 0; i < 3; i++) {
+      char k[8];
+      snprintf(k, sizeof(k), "bt%d", i);
+      prefs.putInt(k, bootSamples[i]);
+    }
+    prefs.putUChar("btN", (uint8_t)bootSampleCount);
+    prefs.end();
+  }
+  Serial.printf("[boot] temps demarrage retenu : %d s -> attente %d s (moyenne + 60 s)\n",
+                secs, expectedBootSec());
+}
+
 void startBootSequence() {
   if (bootPhase != BOOT_NONE) return;
   Serial.println("[boot] appui bouton (impulsion)");
   pressPower(PRESS_MS);
+  bootStartMs = millis();
+  bootTotalSec = expectedBootSec();
   bootPhase = BOOT_WAIT1;
-  bootDeadline = millis() + BOOT_WAIT_1_MIN * 60000UL;
+  bootDeadline = bootStartMs + (uint32_t)bootTotalSec * 1000UL;
   pcState = PC_BOOTING;
 }
 
 void tickBootSequence(bool pcUp) {
   if (bootPhase == BOOT_NONE) return;
   if (pcUp) {
+    int secs = (int)((millis() - bootStartMs) / 1000UL);
     Serial.println("[boot] PC allume");
+    recordBootSample(secs);
     bootPhase = BOOT_NONE;
     pcState = PC_ON;
     return;
@@ -233,12 +281,14 @@ void tickBootSequence(bool pcUp) {
   if (millis() < bootDeadline) return;
 
   if (bootPhase == BOOT_WAIT1) {
-    Serial.println("[boot] 10 min ecoulees, 2e impulsion");
+    Serial.printf("[boot] essai 1/2 echec apres %d s -> 2e impulsion\n", bootTotalSec);
     pressPower(PRESS_MS);
     bootPhase = BOOT_WAIT2;
-    bootDeadline = millis() + BOOT_WAIT_2_MIN * 60000UL;
+    bootStartMs = millis();          // le chrono affiché repart pour l'essai 2
+    bootTotalSec = expectedBootSec();
+    bootDeadline = bootStartMs + (uint32_t)bootTotalSec * 1000UL;
   } else if (bootPhase == BOOT_WAIT2) {
-    Serial.println("[boot] echec -> arret force 6 s");
+    Serial.println("[boot] echec essai 2/2 -> arret force 6 s");
     pressPower(HOLD_MS);
     bootPhase = BOOT_NONE;
     pcState = PC_ERROR;
@@ -484,9 +534,15 @@ async function poll(){
     go.classList.remove("hidden");
     document.getElementById("tasks").textContent = d.tasks_running+" tâche(s) en cours, "+d.tasks_waiting+" en attente";
     if(timer){clearInterval(timer); timer=null;} }
-  else if(st=="booting"){ s.innerHTML='<span class="spin"></span> Démarrage en cours…'; s.style.color="#ffb020";
+  else if(st=="booting"){
+    const f=t=>String(Math.floor(t/60)).padStart(2,"0")+":"+String(Math.floor(t%60)).padStart(2,"0");
+    const tot=d.boot_total||0, el=Math.min(d.boot_s||0,tot), tr=d.boot_try||1;
+    s.innerHTML='<span class="spin"></span> Démarrage en cours… <b>'+f(el)+' / '+f(tot)+'</b>';
+    s.style.color="#ffb020";
     ca.classList.remove("hidden");
-    document.getElementById("tasks").textContent="Attente du serveur… (nouvel appui après 10 min, puis 5 min)";
+    document.getElementById("tasks").textContent = tr>=2 ?
+      "⚠️ Échec, essai 1/2 — nouvel appui effectué, nouvelle attente en cours" :
+      "Le chrono s'ajuste tout seul : l'ESP32 apprend la durée réelle de démarrage";
     if(!timer) timer=setInterval(poll,3000); }
   else if(st=="error"){ s.textContent="🔴 Échec du démarrage"; s.style.color="#ff5d5d";
     document.getElementById("msg").textContent="Le PC n'a pas répondu. Il a été forcé à l'extinction. Vous pouvez réessayer.";
@@ -554,12 +610,18 @@ String jsonArg(const String& body, const char* key) {
 }
 
 void handleStatus() {
+  int bootS = (bootPhase == BOOT_NONE) ? 0 : (int)((millis() - bootStartMs) / 1000UL);
+  if (bootS < 0) bootS = 0;
+  if (bootS > bootTotalSec) bootS = bootTotalSec;
   String json = String("{\"pc\":\"") +
                 (pcState == PC_ON ? "on" : pcState == PC_BOOTING ? "booting" :
                  pcState == PC_ERROR ? "error" : "off") + "\"," +
                 "\"tasks_running\":" + pcTasksRunning + "," +
                 "\"tasks_waiting\":" + pcTasksWaiting + "," +
                 "\"pc_http\":" + lastPcHttp + "," +
+                "\"boot_s\":" + bootS + "," +
+                "\"boot_total\":" + (bootPhase == BOOT_NONE ? 0 : bootTotalSec) + "," +
+                "\"boot_try\":" + (bootPhase == BOOT_WAIT2 ? 2 : 1) + "," +
                 "\"wake_enabled\":" + (wakeEnabled ? "true" : "false") + "," +
                 "\"wake_hour\":" + wakeHour + ",\"wake_min\":" + wakeMin + "}";
   server.send(200, "application/json", json);

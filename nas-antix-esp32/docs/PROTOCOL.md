@@ -76,14 +76,29 @@ Ainsi **aucune adresse à connaître, dans aucun des deux sens** :
 ## Séquence de démarrage (machine à états ESP32)
 
 ```
-IDLE ── impulsion 600 ms ──► WAIT (10 min)  ── PC up ──► PC_ON
-              ▲                    │ délai dépassé
-              │                    ▼
-              │             2e impulsion ─► WAIT (5 min) ── PC up ──► PC_ON
-              │                                    │ délai dépassé
-              │                                    ▼
-              └──────────── réessai ◄── MAINTIEN 6 s ──► ERREUR affichée
+IDLE ── impulsion 600 ms ──► ATTENTE (durée apprise) ── PC up ──► PC_ON (+ apprentissage)
+             ▲                    │ délai dépassé → « Échec, essai 1/2 »
+             │                    ▼
+             │             2e impulsion ──► ATTENTE (durée apprise) ── PC up ──► PC_ON
+             │                                    │ délai dépassé
+             │                                    ▼
+             └─────────────── réessai ◄──── MAINTIEN 6 s ──► ERREUR affichée
 ```
+
+### Apprentissage du temps de démarrage
+
+À chaque allumage déclenché par l'ESP32 (bouton de la page, réveil programmé,
+redémarrage du « test complet »), la durée réelle entre l'appui relais et la
+détection du serveur est mesurée et retenue en NVS (clés `bt0`…`bt2`, `btN` :
+les 3 derniers démarrages). L'attente avant un éventuel rappui vaut
+**moyenne des 3 derniers + 1 minute de marge**, bornée à 3-30 min ; sans
+aucun historique, l'ancienne valeur de référence (10 min) + 1 minute.
+
+Pendant l'attente, `/api/status` expose `boot_s` (écoulé), `boot_total`
+(attente retenue) et `boot_try` (1 ou 2) : la page d'accueil affiche le chrono
+**MM:SS / MM:SS** en direct. Au premier dépassement, l'ESP32 rappuie et la
+page montre « Échec, essai 1/2 » ; au second, comportement historique :
+maintien 6 s (arrêt forcé) puis erreur affichée.
 
 ## Redémarrage commandé par le serveur (`POST /api/boot_delay`)
 

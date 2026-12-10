@@ -44,8 +44,11 @@
 
 // --- Surveillance du PC ---
 #define PC_POLL_MS          5000     // "checker toutes les 5 secondes"
-#define BOOT_WAIT_1_MIN     10       // 1er délai d'attente après appui (minutes)
-#define BOOT_WAIT_2_MIN     5        // 2e délai après un second appui (minutes)
+#define BOOT_WAIT_1_MIN     10       // attente de référence SANS historique (minutes) :
+                                     // l'ESP32 apprend la durée réelle des démarrages
+                                     // (moyenne des 3 derniers + 1 min de marge, bornée
+                                     // 3-30 min) et l'utilise pour CHAQUE essai ; la
+                                     // page affiche le chrono MM:SS / MM:SS en direct.
 
 // --- Réveil matinal pour les tâches en attente ---
 #define DEFAULT_WAKE_HOUR   7
