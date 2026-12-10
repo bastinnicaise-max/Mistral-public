@@ -762,8 +762,12 @@ def create_task():
 @bp.route("/api/tasks")
 def list_tasks():
     user = _need_user()
-    rows = db.q("SELECT * FROM tasks WHERE user_id=? ORDER BY id DESC LIMIT 100", (user["id"],))
     now = int(time.time())
+    # Consulter la liste = voir ses taches : les terminees disparaitront
+    # de la liste 1 h plus tard (purge dans taskrunner.purge_seen_tasks).
+    db.ex("UPDATE tasks SET seen=? WHERE user_id=? AND seen=0 "
+          "AND status IN ('done','failed','cancelled')", (now, user["id"]))
+    rows = db.q("SELECT * FROM tasks WHERE user_id=? ORDER BY id DESC LIMIT 100", (user["id"],))
     qv = {e["id"]: e for e in taskrunner.queue_view(user["id"])}
     for t in rows:
         t["params"] = json.loads(t["params"])

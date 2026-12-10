@@ -170,7 +170,11 @@ def _disk_free():
 
 @bp.route("/tasks")
 def all_tasks():
-    _need_admin()
+    admin = _need_admin()
+    # l'admin consulte la liste : SES taches terminees sont marquees vues
+    # (celles des autres utilisateurs ne sont marquees que par leur owner)
+    db.ex("UPDATE tasks SET seen=? WHERE user_id=? AND seen=0 "
+          "AND status IN ('done','failed','cancelled')", (int(time.time()), admin["id"]))
     rows = db.q("SELECT t.*, u.username FROM tasks t JOIN users u ON u.id=t.user_id "
                 "ORDER BY t.id DESC LIMIT 200")
     return jsonify({"tasks": rows, "ffmpeg": bool(taskrunner.FFMPEG)})

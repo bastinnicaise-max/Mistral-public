@@ -570,6 +570,7 @@ def queue_view(user_id=None):
 
 def worker_loop():
     last_purge = 0.0
+    last_purge_seen = 0.0
     while True:
         time.sleep(2)
         try:
@@ -577,6 +578,9 @@ def worker_loop():
             if time.time() - last_purge > 3600:
                 last_purge = time.time()
                 purge_old_trash()
+            if time.time() - last_purge_seen > 600:
+                last_purge_seen = time.time()
+                purge_seen_tasks()
         except Exception:
             traceback.print_exc()
 
@@ -1367,6 +1371,20 @@ def _finish_sysupdate(task):
     db.notify(task["user_id"], "Mise à jour du logiciel installée. %s" % note,
               kind="success")
     app_settings.set("sysupdate_last", time.strftime("%d/%m/%Y %H:%M") + " — " + note)
+
+
+# --- maintenance : purge des taches terminees ------------------------------
+
+def purge_seen_tasks():
+    """La liste des taches ne s'engorge pas : une tache terminee (done, failed
+    ou cancelled) est supprimee
+    - 1 h apres que l'utilisateur qui l'a lancee l'a vue (consultation de la
+      liste des taches -> colonne `seen` posee par l'endpoint),
+    - ou 48 h apres sa terminaison meme si personne ne l'a vue (timeout)."""
+    now = int(time.time())
+    db.ex("DELETE FROM tasks WHERE status IN ('done','failed','cancelled') AND ("
+          "(seen>0 AND seen<=?) OR (finished>0 AND finished<=?))",
+          (now - 3600, now - 48 * 3600))
 
 
 # --- maintenance : purge automatique de la corbeille -----------------------
