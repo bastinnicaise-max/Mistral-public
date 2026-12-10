@@ -5,6 +5,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -1223,14 +1224,19 @@ def _try_flash_esp32(stage):
     if not os.path.isdir(esp_dir):
         return "firmware absent du zip (flash sauté)"
     pio = shutil.which("pio") or shutil.which("platformio")
-    if not pio:
+    if pio:
+        base = [pio]
+    elif subprocess.run([sys.executable, "-m", "platformio", "--version"],
+                        capture_output=True).returncode == 0:
+        base = [sys.executable, "-m", "platformio"]
+    else:
         return "platformio absent sur le serveur (flash sauté)"
     ports = sorted(p for pat in ("/dev/ttyACM*", "/dev/ttyUSB*") for p in glob.glob(pat))
     if not ports:
         return "ESP32 non détecté en USB (flash sauté)"
     try:
-        r = subprocess.run([pio, "run", "-d", esp_dir, "-t", "upload",
-                            "--upload-port", ports[0]],
+        r = subprocess.run(base + ["run", "-d", esp_dir, "-t", "upload",
+                                   "--upload-port", ports[0]],
                            capture_output=True, timeout=1800)
     except FileNotFoundError:
         return "platformio absent sur le serveur (flash sauté)"

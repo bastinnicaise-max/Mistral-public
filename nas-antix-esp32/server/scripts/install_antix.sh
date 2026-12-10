@@ -233,6 +233,30 @@ EOF
 chmod 755 "$APP_DIR/do-update.sh"
 chown root:root "$APP_DIR/do-update.sh"
 
+step "6b/9 PlatformIO (flash ESP32 depuis la tour)"
+if command -v pio >/dev/null 2>&1 || python3 -m platformio --version >/dev/null 2>&1; then
+  echo "  PlatformIO déjà présent : $(pio --version 2>/dev/null || echo ok)."
+else
+  if ! python3 -m pip --version >/dev/null 2>&1; then
+    apt-get install -y -qq python3-pip >/dev/null 2>&1 || true
+  fi
+  PIO_OK=""
+  if python3 -m pip install -q platformio >/dev/null 2>&1 \
+     || python3 -m pip install -q --break-system-packages platformio >/dev/null 2>&1; then
+    PIO_OK=1
+  fi
+  if [ -n "$PIO_OK" ] && (command -v pio >/dev/null 2>&1 \
+      || python3 -m platformio --version >/dev/null 2>&1); then
+    echo "  PlatformIO installé ($(pio --version 2>/dev/null || echo module python))."
+    echo "  (sur un système 32 bits, le téléchargement des chaînes d'outils ESP32"
+    echo "   peut échouer : dans ce cas le flash depuis la tour est sauté et la mise"
+    echo "   à jour se poursuit — flashez alors depuis un autre PC, une seule fois.)"
+  else
+    warn "PlatformIO non installé : le flash ESP32 depuis la tour sera sauté."
+    warn "à la main plus tard : sudo python3 -m pip install --break-system-packages platformio"
+  fi
+fi
+
 step "7/9 Démarrage automatique au boot"
 install -m 755 "$SRC_DIR/init.d/nas-server" /etc/init.d/nas-server
 update-rc.d nas-server defaults >/dev/null
