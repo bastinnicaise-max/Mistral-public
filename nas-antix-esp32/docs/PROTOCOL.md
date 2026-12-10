@@ -205,6 +205,37 @@ Endpoints (admin uniquement) : `POST /api/admin/terminal/open`,
 un `sudo` y demande le mot de passe normalement. 2 sessions max, purge après
 15 min d'inactivité.
 
+### Affichage propre (ANSI / retours chariot)
+
+Le serveur retire les séquences d'échappement ANSI (couleurs, positionnement
+curseur, bracketed paste `[?2004h/l`, titres OSC…) avant de les envoyer au
+navigateur, et convertit `\r\n` en `\n`. Les `\r` seuls (barres de progression
+d'apt : « Reading package lists... 45% ») sont conservés et appliqués par un
+mini-émulateur côté navigateur : un `\r` réécrit la ligne courante au lieu
+d'ajouter une nouvelle ligne. Résultat : sortie d'apt lisible, une seule
+ligne par progression.
+
+### Miroir sur l'écran du PC
+
+À l'ouverture d'un terminal web, le serveur tente d'ouvrir une fenêtre de
+terminal graphique sur l'écran physique du PC (session X du même utilisateur,
+`DISPLAY=:0`) qui affiche exactement le même contenu que le terminal web
+(lecture seule). Technique : FIFO `/tmp/nas-term-<pid>.fifo` + `xterm -e cat
+fifo` (premier terminal graphique disponible parmi xterm, lxterminal,
+roxterm, xfce4-terminal, sakura, st, urxvt, terminator, konsole,
+mate-terminal, gnome-terminal). La fenêtre se ferme d'elle-même à la
+fermeture du terminal web (EOF sur le FIFO). Si aucun terminal graphique
+n'est installé ou pas de session X, le miroir est simplement absent (aucune
+erreur).
+
+### Fermeture différée (commande en cours)
+
+À la fermeture du terminal web (bouton ou fermeture de la page, via
+`sendBeacon`), si une commande est en cours (sortie de moins de 3 s), la
+session et la fenêtre miroir restent en vie : elles se ferment 60 s après la
+dernière sortie, avec un timeout absolu d'une heure. Sinon la fermeture est
+immédiate.
+
 ## Sécurité
 
 - Le maintien 6 s (arrêt forcé) n'est déclenché que par :

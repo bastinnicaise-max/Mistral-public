@@ -141,6 +141,10 @@ de la box ni de choisir une IP libre.
    relancez l'installateur (ou `echo "nas:NOUVEAU" | sudo chpasswd`) pour
    réaligner. L'installateur ne modifie jamais un mot de passe Linux déjà
    existant sur le compte « nas » : il ne le pose que la première fois.
+   L'affichage est nettoyé (barres de progression d'apt sur une seule ligne)
+   et une fenêtre miroir en lecture seule peut s'ouvrir sur l'écran du PC
+   (si un terminal graphique est installé et une session X active) ; elle se
+   ferme avec le terminal web, sauf commande en cours (60 s d'attente, 1 h max).
 6. **🧪 Test complet** : vérifie communication ESP32, ffmpeg, disque, base,
    puis **redémarre réellement le NAS via le relais** (~2 min
    d'indisponibilité). Il attend que la file de tâches soit vide avant de
