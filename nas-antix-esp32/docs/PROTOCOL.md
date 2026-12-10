@@ -145,13 +145,19 @@ La tâche prioritaire `kind="sysupdate"` (priority 99) : télécharge si besoin 
 dézippe dans tmp → **supprime le zip** → vérifie la structure (server/nas_server,
 scripts/install_antix.sh, esp32/) et compile le code Python → lance en root
 `sudo -n /opt/nas-server/do-update.sh <dossier>` (whitelist sudoers ; le script
-valide puis exécute l'installateur complet avec `--with-libreoffice`) →
-l'installateur redémarre le service → au redémarrage, la tâche se conclut :
-**flash de l'ESP32 s'il est branché en USB** (pio requis, utilisateur `nas`
-membre de `dialout`), nettoyage, notification. Annulable tant que
+valide puis exécute l'installateur complet avec `--with-libreoffice`, **sans
+arrêter le serveur**) → l'ordinateur **redémarre tout seul** (`sudo reboot`,
+whitelist sudoers) → au boot, le nouveau code se lance et la tâche se conclut :
+**mise à jour de l'ESP32 par OTA** : la tour envoie `esp32/firmware.bin`
+(compilé par la CI GitHub à chaque push et committé dans le dépôt, donc
+présent dans le zip) en multipart sur `POST /api/ota` de la carte (jeton
+obligatoire, refusée pendant une séquence de démarrage) ; la carte écrit le
+slot inactif, vérifie le CRC et redémarre toute seule. La tour attend ensuite
+le retour du ping (~1 min). Nettoyage, notification. Annulable tant que
 l'installation n'a pas commencé. Grâce au pull-down du relais (voir
-WIRING.md), le redémarrage de l'ESP32 pendant le flash ne presse jamais le
-bouton power du PC.
+WIRING.md), le redémarrage de l'ESP32 pendant l'OTA ne presse jamais le
+bouton power du PC. Si le zip ne contient pas encore de `firmware.bin`
+(CI pas passée), l'OTA est sautée sans bloquer la mise à jour.
 
 ## Terminal admin (PTY)
 

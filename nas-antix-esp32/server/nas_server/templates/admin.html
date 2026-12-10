@@ -87,7 +87,7 @@
 
     <div class="card wide">
       <h3>🔄 Mise à jour du logiciel NAS</h3>
-      <p class="muted">Prenez le zip sur GitHub (bouton <b>Code → Download ZIP</b>) et envoyez-le ici, ou laissez le serveur le télécharger tout seul. Il le dézippe, supprime le zip, vérifie le code, lance l'installation (script complet, LibreOffice inclus), redémarre (~2-5 min), puis reflashe l'ESP32 s'il est branché en USB.</p>
+      <p class="muted">Prenez le zip sur GitHub (bouton <b>Code → Download ZIP</b>) et envoyez-le ici, ou laissez le serveur le télécharger tout seul. Il le dézippe, supprime le zip, vérifie le code, lance l'installation (script complet, LibreOffice inclus), <b>redémarre l'ordinateur tout seul (~2-5 min)</b>, puis met à jour l'ESP32 <b>tout seul par OTA (WiFi)</b> — aucun câble ni PlatformIO nécessaires.</p>
       <div class="toolbar wrap">
         <input type="file" id="sysFile" accept=".zip" class="hidden">
         <button id="btnSysUpload">📤 Envoyer un zip</button>

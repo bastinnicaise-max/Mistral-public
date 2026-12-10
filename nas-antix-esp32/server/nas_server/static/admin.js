@@ -131,8 +131,7 @@ async function loadSysUpdate() {
     const d = await api("/api/admin/sysupdate/status");
     const bits = [];
     if (d.last) bits.push("Dernière mise à jour : " + d.last);
-    bits.push(d.pio ? "platformio ✓" : "platformio absent (flash ESP32 sauté)");
-    bits.push(d.usb ? ("ESP32 détecté en USB (" + d.usb_port + ") ✓") : "pas de carte USB");
+    bits.push(d.esp ? "ESP32 joignable ✓ (OTA possible)" : "⚠️ ESP32 injoignable (OTA impossible)");
     if (d.running) bits.push("⚠️ Mise à jour déjà en file/en cours");
     $("#sysMsg").textContent = bits.join(" — ");
   } catch (e) { /* silencieux */ }
@@ -245,19 +244,19 @@ document.addEventListener("DOMContentLoaded", () => {
     const file = e.target.files[0];
     e.target.value = "";
     if (!file) return;
-    if (!confirm("Installer cette mise à jour ? Le serveur redémarrera (~2-5 min) et l'ESP32 sera reflasé s'il est branché en USB.")) return;
+    if (!confirm("Installer cette mise à jour ? L'ordinateur redémarrera tout seul (~2-5 min) et l'ESP32 sera mise à jour par OTA (WiFi).")) return;
     const fd = new FormData();
     fd.append("zip", file);
     try {
       const r = await fetch("/api/admin/sysupdate/upload", { method: "POST", body: fd });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.message || d.error || ("Erreur " + r.status));
-      toast(d.note || ("Mise à jour lancée (tâche #" + d.task_id + ") — le serveur redémarrera à l'installation."), "success", 10000);
+      toast(d.note || ("Mise à jour lancée (tâche #" + d.task_id + ") — l'ordinateur redémarrera à la fin de l'installation."), "success", 10000);
     } catch (err) { toast("Échec de l'envoi : " + err.message, "error", 9000); }
     loadSysUpdate(); loadAdminTasks();
   });
   on("#btnSysFetch", "onclick", async () => {
-    if (!confirm("Télécharger le zip depuis GitHub et l'installer ? Le serveur redémarrera (~2-5 min) et l'ESP32 sera reflasé s'il est branché en USB.")) return;
+    if (!confirm("Télécharger le zip depuis GitHub et l'installer ? L'ordinateur redémarrera tout seul (~2-5 min) et l'ESP32 sera mise à jour par OTA (WiFi).")) return;
     try {
       const d = await api("/api/admin/sysupdate/fetch", { method: "POST", json: { url: $("#sysUrl").value.trim() } });
       toast(d.note || ("Téléchargement + installation lancés (tâche #" + d.task_id + ")."), "success", 10000);

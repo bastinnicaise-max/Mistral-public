@@ -1,11 +1,9 @@
-import glob
 import json
 import os
 import re
 import shutil
 import signal
 import subprocess
-import sys
 import threading
 import time
 import traceback
@@ -394,10 +392,11 @@ def recover_after_boot():
         if t["kind"] == "sysupdate":
             p2 = dict(p)
             if p2.get("_phase") == "restart":
-                # le service a déjà redémarré avec le nouveau code : on garde
-                # la tâche en cours, le worker flashera l'ESP32 puis conclura
+                # l'ordinateur a redémarré (sudo reboot) avec le nouveau code :
+                # on garde la tâche en cours, le worker mettra l'ESP32 à jour
+                # par OTA puis conclura
                 db.ex("UPDATE tasks SET status='running', pid=0, progress=85, "
-                      "message='Installation terminée : flash ESP32 si branché en USB…' "
+                      "message='Redémarrage terminé : ESP32 par OTA (WiFi)…' "
                       "WHERE id=?", (t["id"],))
             else:
                 db.ex("UPDATE tasks SET status='pending', pid=0, message='' WHERE id=?", (t["id"],))
@@ -1219,41 +1218,53 @@ def _verify_staging(stage):
 
 
 def _try_flash_esp32(stage):
-    """Reflashe l'ESP32 depuis le code du zip s'il est branché en USB."""
-    esp_dir = os.path.join(stage, "esp32")
-    if not os.path.isdir(esp_dir):
-        return "firmware absent du zip (flash sauté)"
-    pio = shutil.which("pio") or shutil.which("platformio")
-    if pio:
-        base = [pio]
-    elif subprocess.run([sys.executable, "-m", "platformio", "--version"],
-                        capture_output=True).returncode == 0:
-        base = [sys.executable, "-m", "platformio"]
-    else:
-        return "platformio absent sur le serveur (flash sauté)"
-    ports = sorted(p for pat in ("/dev/ttyACM*", "/dev/ttyUSB*") for p in glob.glob(pat))
-    if not ports:
-        return "ESP32 non détecté en USB (flash sauté)"
+    """OTA : envoie à l'ESP32 (par WiFi) le firmware compilé que la CI GitHub
+    dépose dans le dépôt (esp32/firmware.bin, donc présent dans le zip). La
+    carte écrit dans le slot inactif, vérifie, redémarre toute seule."""
+    bin_path = None
+    for root, _dirs, files in os.walk(os.path.join(stage, "esp32")):
+        if "firmware.bin" in files:
+            bin_path = os.path.join(root, "firmware.bin")
+            break
+    if not bin_path:
+        return "firmware absent du zip (OTA sautée : la CI GitHub n'a pas " \
+               "encore compilé le firmware de cette version)"
+    from . import powerctl
+    token = powerctl.esp32_token()
+    base = powerctl._resolve_esp(powerctl.esp32_url()) or powerctl.MDNS_DEFAULT
+    with open(bin_path, "rb") as f:
+        data = f.read()
+    bnd = "----nasota%d" % int(time.time() * 1000)
+    body = (("--%s\r\nContent-Disposition: form-data; name=\"firmware\"; "
+             "filename=\"firmware.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n" % bnd)
+            .encode() + data + ("\r\n--%s--\r\n" % bnd).encode())
+    import urllib.request
+    req = urllib.request.Request(
+        base + "/api/ota", data=body, method="POST",
+        headers={"X-ESP-Token": token,
+                 "Content-Type": "multipart/form-data; boundary=" + bnd})
     try:
-        r = subprocess.run(base + ["run", "-d", esp_dir, "-t", "upload",
-                                   "--upload-port", ports[0]],
-                           capture_output=True, timeout=1800)
-    except FileNotFoundError:
-        return "platformio absent sur le serveur (flash sauté)"
-    except subprocess.TimeoutExpired:
-        return "flash interrompu (timeout)"
-    if r.returncode != 0:
-        tail = (r.stderr or r.stdout or b"").decode("utf-8", "replace")[-200:]
-        return "flash échoué : %s" % tail
-    return "ESP32 reflasé (%s)" % ports[0]
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            if resp.status != 200:
+                return "OTA refusée par l'ESP32 (HTTP %d)" % resp.status
+    except Exception as exc:
+        return "OTA échouée (%s)" % exc
+    for _ in range(25):
+        time.sleep(3)
+        if powerctl.esp_healthy():
+            return "ESP32 mise à jour par OTA ✓"
+    return "firmware envoyé par OTA, mais l'ESP32 ne répond pas encore " \
+           "(vérifiez son portail ; le nouveau firmware a peut-être changé " \
+           "le WiFi)"
 
 
 def _start_sysupdate(task):
     """Tâche prioritaire : télécharge (ou récupère le zip téléversé), dézippe,
     SUPPRIME le zip, vérifie le code, puis lance l'installation en root via
     /opt/nas-server/do-update.sh (whitelist sudoers ; script d'installation
-    avec LibreOffice). Le service redémarre à la fin : la tâche se conclut au
-    redémarrage (flash ESP32 si branché en USB)."""
+    avec LibreOffice). Le serveur n'est PAS arrêté : à la fin, il redémarre
+    simplement l'ordinateur (sudo reboot) et la tâche se conclut au
+    redémarrage (ESP32 mise à jour par OTA)."""
     p = task["params"] if isinstance(task["params"], dict) else json.loads(task["params"])
     if p.get("_phase") == "restart":
         _finish_sysupdate(task)
@@ -1307,7 +1318,7 @@ def _start_sysupdate(task):
     p2["_phase"] = "restart"
     db.ex("UPDATE tasks SET progress=60, params=?, message=? WHERE id=?",
           (json.dumps(p2), "Installation : script d'installation (LibreOffice "
-           "inclus), le serveur va redémarrer (~2-5 min)…", task["id"]))
+           "inclus), puis redémarrage de l'ordinateur (~2-5 min)…", task["id"]))
     try:
         r = subprocess.run(["sudo", "-n", "/opt/nas-server/do-update.sh", stage],
                            capture_output=True, timeout=3600)
@@ -1325,18 +1336,29 @@ def _start_sysupdate(task):
         shutil.rmtree(stage, ignore_errors=True)
         fail("installation échouée : %s" % (tail.strip() or "code %d" % r.returncode))
         return
-    # en production, do-update.sh redémarre le service : cette ligne n'est
-    # atteinte que si le service n'a pas besoin de redémarrer
+    # Installation terminée : on ne stoppe pas le serveur, on redémarre
+    # simplement l'ordinateur. Au boot, le nouveau code se lance et
+    # recover_after_boot conclut la tâche (phase _phase="restart").
+    db.ex("UPDATE tasks SET progress=75, message='Installation terminée : "
+          "redémarrage de l'ordinateur (sudo reboot)…' WHERE id=?", (task["id"],))
+    time.sleep(2)
+    try:
+        subprocess.run(["sudo", "-n", "reboot"], capture_output=True, timeout=60)
+    except Exception:
+        pass
+    # si on est encore là (sudo absent ou reboot refusé), on conclut quand même :
+    # le nouveau code est installé, il prendra effet au prochain redémarrage
+    time.sleep(3)
     _finish_sysupdate(task)
 
 
 def _finish_sysupdate(task):
-    """Après le redémarrage du service avec le nouveau code : flash ESP32 si
-    branché en USB, nettoyage, conclusion."""
+    """Après le redémarrage de l'ordinateur (sudo reboot) avec le nouveau code :
+    mise à jour ESP32 par OTA, nettoyage, conclusion."""
     now = int(time.time())
     stage = _stage_dir(task["id"])
-    db.ex("UPDATE tasks SET progress=85, message='Mise à jour : flash ESP32 si "
-          "branché en USB…' WHERE id=?", (task["id"],))
+    db.ex("UPDATE tasks SET progress=85, message='Mise à jour : ESP32 par OTA "
+          "(WiFi)…' WHERE id=?", (task["id"],))
     note = _try_flash_esp32(stage) if os.path.isdir(stage) \
         else "dossier d'installation déjà nettoyé (flash sauté)"
     shutil.rmtree(stage, ignore_errors=True)
