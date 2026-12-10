@@ -1487,13 +1487,30 @@ def _start_sysupdate(task):
     db.ex("UPDATE tasks SET progress=85, message='Installation termin\u00e9e : "
           "red\u00e9marrage de l\u2019ordinateur (sudo reboot)\u2026' WHERE id=?", (task["id"],))
     time.sleep(2)
-    try:
-        subprocess.run(["sudo", "-n", "reboot"], capture_output=True, timeout=60)
-    except Exception:
-        pass
-    # si on est encore la (sudo absent ou reboot refuse), on conclut quand meme :
-    # le nouveau code est installe, il prendra effet au prochain redemarrage
-    time.sleep(3)
+    # sudoers n'autorise que les CHEMINS COMPLETS (/sbin/reboot...) : un
+    # "sudo -n reboot" (nom seul) depend du secure_path et peut etre refuse
+    # sans bruit -> c'etait la cause des mises a jour sans redemarrage.
+    rebooted = False
+    for cmd in (["sudo", "-n", "/sbin/reboot"],
+                ["sudo", "-n", "/usr/sbin/reboot"],
+                ["sudo", "-n", "reboot"],
+                ["sudo", "-n", "/sbin/shutdown", "-r", "now"],
+                ["sudo", "-n", "shutdown", "-r", "now"]):
+        try:
+            if subprocess.run(cmd, capture_output=True, timeout=60).returncode == 0:
+                rebooted = True
+                break
+        except Exception:
+            continue
+    if rebooted:
+        # le processus meurt avec la machine ; la tache se conclut au boot
+        return
+    # pas de redemarrage possible : on conclut quand meme (le nouveau code
+    # est installe, il prendra effet au prochain redemarrage) mais on PREVIENT
+    db.log_activity(None, "poweroff", "mise a jour : reboot automatique impossible")
+    p3 = dict(p2)
+    p3["_reboot_failed"] = 1
+    db.ex("UPDATE tasks SET params=? WHERE id=?", (json.dumps(p3), task["id"]))
     _finish_sysupdate(task)
 
 
@@ -1506,6 +1523,9 @@ def _finish_sysupdate(task):
     now = int(time.time())
     p = task["params"] if isinstance(task["params"], dict) else json.loads(task["params"])
     note = p.get("_ota_note") or "ESP32 deja a jour"
+    if p.get("_reboot_failed"):
+        note += (" ; redemarrage automatique impossible (sudo) : "
+                 "redemarrez le PC manuellement pour activer la nouvelle version")
     stage = _stage_dir(task["id"])
     shutil.rmtree(stage, ignore_errors=True)
     powerctl.set_update_mode(False)
