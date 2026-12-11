@@ -43,6 +43,12 @@ PTS_FIELD = 100
 PTS_PERFECT = 150
 TIME_BONUS_MAX = 2000
 END_BONUS_PERFECT = 50
+MASTER_STREAK = 3
+HARD_MULT = 2
+MASTERY_BONUS = 150
+
+GRADES = [(0, "Novice"), (1000, "Apprenti"), (2500, "Compagnon"), (6000, "Chevalier"),
+          (12000, "Vétéran"), (25000, "Maître"), (50000, "Mage"), (100000, "Légende")]
 
 ESC = "\x1b"
 RST = ESC + "[0m"
@@ -98,16 +104,16 @@ DEFAULT_VERBS = [
     ["brengen", "bracht", "brachten", "gebracht", "apporter"],
     ["kopen", "kocht", "kochten", "gekocht", "acheter"],
     ["zeggen", "zei", "zeiden", "gezegd", "dire"],
-    ["weten", "wist", "wisten", "geweten", "savoir"],
+    ["weten", "wist", "wisten", "geweten", "savoir", "connaissance (≠ kennen)"],
     ["hebben", "had", "hadden", "gehad", "avoir"],
     ["zijn", "was", "waren", "geweest", "être"],
-    ["kunnen", "kon", "konden", "gekund", "pouvoir"],
+    ["kunnen", "kon", "konden", "gekund", "pouvoir", "capacité"],
     ["moeten", "moest", "moesten", "gemoeten", "devoir"],
-    ["mogen", "mocht", "mochten", "gemogen", "avoir la permission"],
+    ["mogen", "mocht", "mochten", "gemogen", "pouvoir", "permission"],
     ["willen", "wilde", "wilden", "gewild", "vouloir"],
     ["vergeten", "vergat", "vergaten", "vergeten", "oublier"],
     ["helpen", "hielp", "hielpen", "geholpen", "aider"],
-    ["stelen", "stal", "stalen", "gestolen", "voler (dérober)"],
+    ["stelen", "stal", "stalen", "gestolen", "voler", "dérober (≠ vliegen)"],
     ["winnen", "won", "wonnen", "gewonnen", "gagner"],
     ["zwemmen", "zwom", "zwommen", "gezwommen", "nager"],
     ["springen", "sprong", "sprongen", "gesprongen", "sauter"],
@@ -129,6 +135,7 @@ DEFAULT_VERBS = [
 ]
 
 COL_LABELS = ["INFINITIEF", "VERLEDEN IK", "VERLEDEN WIJ", "VOLTOOID DW.", "FRANÇAIS"]
+FORM_LABELS = COL_LABELS + ["NOTE (fac.)"]
 
 ENCOURAGEMENTS = ["TOP !", "GÉNIAL !", "PERFECT !", "BIEN JOUÉ !", "GOED ZO !", "STARK !", "FORMIDABLE !"]
 
@@ -504,12 +511,12 @@ def load_verbs():
             with open(DATA_FILE, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
             if isinstance(data, list) and data and all(
-                    isinstance(v, list) and len(v) == 5 for v in data):
-                return data
+                    isinstance(v, list) and len(v) in (5, 6) for v in data):
+                return [list(v) + [""] * (6 - len(v)) for v in data]
         except Exception:
             pass
-    save_verbs(DEFAULT_VERBS)
-    return [list(v) for v in DEFAULT_VERBS]
+    save_verbs([list(v) + [""] * (6 - len(v)) for v in DEFAULT_VERBS])
+    return [list(v) + [""] * (6 - len(v)) for v in DEFAULT_VERBS]
 
 
 def save_verbs(verbs):
@@ -518,14 +525,26 @@ def save_verbs(verbs):
 
 
 def load_stats():
+    st = {"best": 0, "games": 0, "total": 0, "hard_mode": False, "verbstats": {}}
     if os.path.exists(BEST_FILE):
         try:
             with open(BEST_FILE, "r", encoding="utf-8") as fh:
                 d = json.load(fh)
-            return {"best": int(d.get("best", 0)), "games": int(d.get("games", 0))}
+            if isinstance(d, dict):
+                st["best"] = int(d.get("best", 0))
+                st["games"] = int(d.get("games", 0))
+                st["total"] = int(d.get("total", 0))
+                st["hard_mode"] = bool(d.get("hard_mode", False))
+                vs = d.get("verbstats")
+                if isinstance(vs, dict):
+                    for k, v in vs.items():
+                        if isinstance(v, dict):
+                            st["verbstats"][k] = {"f": int(v.get("f", 0)),
+                                                  "o": int(v.get("o", 0)),
+                                                  "s": int(v.get("s", 0))}
         except Exception:
             pass
-    return {"best": 0, "games": 0}
+    return st
 
 
 def save_stats(stats):
@@ -534,7 +553,28 @@ def save_stats(stats):
 
 
 def norm(s):
-    return (s or "").strip().casefold()
+    return " ".join((s or "").split()).casefold()
+
+
+def match_answer(mine, expected):
+    m = norm(mine)
+    if not m:
+        return False
+    alts = [norm(a) for a in re.split(r"[,;/]", expected or "") if a.strip()]
+    return m in alts
+
+
+def grade_for(total):
+    name = GRADES[0][1]
+    for th, nm in GRADES:
+        if total >= th:
+            name = nm
+    return name
+
+
+def is_hard(inf, stats):
+    st = stats.get("verbstats", {}).get(inf)
+    return bool(st and st["f"] > 0 and st["s"] < MASTER_STREAK)
 
 
 def combo_mult(streak):
@@ -658,7 +698,6 @@ def wipe():
 
 def screen_home(stats, nverbs):
     sel = 0
-    items = ["▶  JOUER", "✎  GÉRER LES VERBES", "✖  QUITTER"]
     sparks = Sparks()
     t0 = time.time()
     last_auto = 0.0
@@ -677,6 +716,10 @@ def screen_home(stats, nverbs):
             last_auto = t
             sparks.rain(random.randrange(0, max(1, H - 4)), random.randrange(0, max(1, W)))
 
+        items = ["▶  JOUER", "✎  GÉRER LES VERBES",
+                 "MODE : DIFFICILE ★" if stats.get("hard_mode") else "MODE : NORMAL",
+                 "✖  QUITTER"]
+        acts = ["play", "edit", "mode", "exit"]
         bw, bh = 34, len(items) * 2 + 3
         bx = center_x(" " * bw)
         by = 10 if small else 19
@@ -695,8 +738,8 @@ def screen_home(stats, nverbs):
 
         sparks.step(1 / 20)
         sparks.draw()
-        bl = " ★ MEILLEUR SCORE : %d  ·  %d parties  ·  %d verbes  ·  MUSIQUE : %s " % (
-            stats["best"], stats["games"], nverbs,
+        bl = " GRADE : %s · ★ %d · %d parties · %d verbes · MUSIQUE : %s " % (
+            grade_for(stats.get("total", 0)), stats["best"], stats["games"], nverbs,
             "ON ♫" if (SND and SND.music_on) else "off")
         ctext(H - 3, clip(bl, W - 2), F(GOLD) + BOLD if stats["best"] else F(GREY))
         hint_bar(H - 2, "↑↓ choisir · ENTRÉE valider · M musique")
@@ -717,7 +760,12 @@ def screen_home(stats, nverbs):
                 sfx("move")
             elif k == "ENTER":
                 sfx("select")
-                action = ["play", "edit", "exit"][sel]
+                if acts[sel] == "mode":
+                    stats["hard_mode"] = not stats.get("hard_mode", False)
+                    save_stats(stats)
+                    sfx("whoosh")
+                else:
+                    action = acts[sel]
             elif k == "QUIT":
                 action = "exit"
             elif isinstance(k, tuple) and k[0] == "CHAR" and k[1] in "mM":
@@ -761,7 +809,7 @@ def quit_confirm():
             return False
 
 
-def verb_round(verb, idx, total_n, score, streak, game_t0):
+def verb_round(verb, idx, total_n, score, streak, game_t0, hard=False):
     reveal = random.randrange(5)
     fills = [None] * 5
     fills[reveal] = verb[reveal]
@@ -779,7 +827,7 @@ def verb_round(verb, idx, total_n, score, streak, game_t0):
     t0 = time.time()
 
     def finish():
-        correctness = [norm(fills[i]) == norm(verb[i]) for i in range(5)]
+        correctness = [match_answer(fills[i] or "", verb[i]) for i in range(5)]
         return correctness, fills, reveal
 
     while True:
@@ -803,6 +851,8 @@ def verb_round(verb, idx, total_n, score, streak, game_t0):
 
         hud = " VERBE %d/%d " % (idx + 1, total_n)
         put(1, 2, B(236) + F(CYAN) + BOLD + hud + RST)
+        if hard:
+            put(1, 2 + len(hud), B(52) + F(226) + BOLD + " ★ DIFFICILE " + RST)
         sc = " SCORE : %d " % score
         put(1, center_x(sc), B(236) + F(GOLD) + BOLD + sc + RST)
         if streak > 0:
@@ -835,6 +885,8 @@ def verb_round(verb, idx, total_n, score, streak, game_t0):
                 if now < flash[i]:
                     vstyle = B(231) + F(236) + BOLD
                 put(vr, ox + jc + 2, vstyle + clip(val, cw - 4).center(cw - 4) + RST)
+            if i == 4 and len(verb) > 5 and verb[5] and fills[4] is not None:
+                put(vr + 2, ox + jc + 2, F(240) + clip(verb[5], cw - 4) + RST)
 
         fw, fh = 16, 3
         fx = center_x(" " * fw)
@@ -1018,7 +1070,7 @@ class Popups:
 # ──────────────────────────────────────────────────────────────────────
 
 def verb_result_screen(verb, fills, correctness, points, perfect, mult,
-                       streak, idx, total_n, score):
+                       streak, idx, total_n, score, hard=False, mastered=False):
     sparks = Sparks()
     t0 = time.time()
     budget = 0.0
@@ -1032,6 +1084,8 @@ def verb_result_screen(verb, fills, correctness, points, perfect, mult,
         mark = "✔" if ok else "✗"
         corr = "" if ok else "→ " + verb[i]
         lines.append((COL_LABELS[i], mine, mark, corr, ok))
+    if len(verb) > 5 and verb[5]:
+        lines.append(("NOTE", verb[5], "", "", True))
     lens = []
     for label, mine, mark, corr, ok in lines:
         full = label + " " + mine + "  " + mark + (("  " + corr) if corr else "")
@@ -1086,6 +1140,8 @@ def verb_result_screen(verb, fills, correctness, points, perfect, mult,
         if vis >= total_chars:
             if not points_shown:
                 points_shown = True
+                if mastered:
+                    sfx("record")
                 if perfect:
                     sfx("perfect")
                     sparks.burst(H // 2, W // 2, 30, 2.2, [GOLD, 226, WHITE])
@@ -1096,6 +1152,13 @@ def verb_result_screen(verb, fills, correctness, points, perfect, mult,
             put(rr, bx + 5, F(WHITE) + BOLD + "POINTS  : +%d" % shown_pts + RST)
             if mult > 1:
                 put(rr + 1, bx + 5, F(208) + BOLD + "COMBO   : ×%.2f  (série de %d verbes parfaits)" % (mult, streak) + RST)
+                rr += 1
+            if hard:
+                put(rr + 1, bx + 5, F(226) + BOLD + "★ MOT DIFFICILE : points ×2" + RST)
+                rr += 1
+            if mastered:
+                if int(now * 4) % 2:
+                    put(rr + 1, bx + 5, F(GREEN) + BOLD + "MAÎTRISÉ ! +%d — quitte les mots difficiles" % MASTERY_BONUS + RST)
                 rr += 1
             if perfect:
                 if int(now * 4) % 2:
@@ -1140,6 +1203,11 @@ def game_end_screen(score, elapsed, perfects, n_verb, stats):
     perfect_bonus = perfects * END_BONUS_PERFECT
     final = score + time_bonus + perfect_bonus
     new_record = final > stats["best"]
+    old_total = int(stats.get("total", 0))
+    new_total = old_total + final
+    grade_before = grade_for(old_total)
+    grade_after = grade_for(new_total)
+    grade_up = grade_after != grade_before
     sparks = Sparks()
     sfx("riser")
     t0 = time.time()
@@ -1148,6 +1216,7 @@ def game_end_screen(score, elapsed, perfects, n_verb, stats):
     stage = 0
     stage_t = t0
     fanfared = False
+    grade_faned = False
     while True:
         term_size()
         now = time.time()
@@ -1207,6 +1276,18 @@ def game_end_screen(score, elapsed, perfects, n_verb, stats):
                                      [GOLD, 226, WHITE, PINK])
             else:
                 ctext(12, "record à battre : %d" % stats["best"], F(GREY))
+            gtxt = "GRADE : %s · %d pts cumulés" % (grade_after, new_total)
+            ctext(13, gtxt, F(PINK) + BOLD)
+            if grade_up:
+                if int(t * 4) % 2:
+                    ctext(14, "★ NOUVEAU GRADE : %s ! ★" % grade_after, F(226) + BOLD)
+                if not grade_faned:
+                    grade_faned = True
+                    sfx("record")
+                    for _ in range(4):
+                        sparks.burst(random.randrange(4, max(5, H - 6)),
+                                     random.randrange(10, max(11, W - 10)), 16, 2.4,
+                                     [PINK, 226, WHITE, GOLD])
 
         sparks.step(1 / 20)
         sparks.draw()
@@ -1233,17 +1314,22 @@ def game_end_screen(score, elapsed, perfects, n_verb, stats):
 # Boucle de jeu complète
 # ──────────────────────────────────────────────────────────────────────
 
-def pick_order(verbs, n):
-    order = []
+def pick_order(verbs, n, stats=None):
+    order_idx = []
     pool = list(range(len(verbs)))
-    while len(order) < n:
+    if stats is not None and stats.get("hard_mode"):
+        hard_idx = [i for i in pool if is_hard(verbs[i][0], stats)]
+        random.shuffle(hard_idx)
+        order_idx = hard_idx[:n]
+        pool = [i for i in pool if i not in order_idx]
+    while len(order_idx) < n:
         if not pool:
             pool = list(range(len(verbs)))
         random.shuffle(pool)
-        take = pool[: min(len(pool), n - len(order))]
-        order.extend(take)
+        take = pool[: min(len(pool), n - len(order_idx))]
+        order_idx.extend(take)
         pool = []
-    return [verbs[i] for i in order]
+    return [verbs[i] for i in order_idx]
 
 
 def play_game(verbs, stats):
@@ -1253,31 +1339,48 @@ def play_game(verbs, stats):
         flush()
         time.sleep(1.5)
         return
-    order = pick_order(verbs, VERBS_PER_GAME)
+    order = pick_order(verbs, VERBS_PER_GAME, stats)
     score = 0
     streak = 0
     perfects = 0
     game_t0 = time.time()
     for idx, verb in enumerate(order):
-        correctness, fills, reveal = verb_round(verb, idx, len(order), score, streak, game_t0)
+        correctness, fills, reveal = verb_round(verb, idx, len(order), score, streak,
+                                                game_t0, hard=is_hard(verb[0], stats))
         if correctness is None:
+            save_stats(stats)
             return
         n_correct = sum(1 for i in range(5) if i != reveal and correctness[i])
         pts, perfect, mult = compute_points(n_correct, streak)
-        score += pts
+        was_hard = is_hard(verb[0], stats)
+        earned = pts * HARD_MULT if was_hard else pts
+        st = stats.setdefault("verbstats", {}).setdefault(
+            verb[0], {"f": 0, "o": 0, "s": 0})
+        if perfect:
+            st["o"] += 1
+            st["s"] += 1
+        else:
+            st["f"] += 1
+            st["s"] = 0
+        mastered = was_hard and st["s"] >= MASTER_STREAK
+        if mastered:
+            earned += MASTERY_BONUS
+        score += earned
         if perfect:
             perfects += 1
             streak += 1
         else:
             streak = 0
-        verb_result_screen(verb, fills, correctness, pts, perfect, mult, streak, idx, len(order), score)
+        verb_result_screen(verb, fills, correctness, earned, perfect, mult, streak,
+                           idx, len(order), score, hard=was_hard, mastered=mastered)
         wipe()
     elapsed = time.time() - game_t0
     new_record, final = game_end_screen(score, elapsed, perfects, len(order), stats)
     stats["games"] += 1
+    stats["total"] = int(stats.get("total", 0)) + final
     if new_record:
         stats["best"] = final
-        save_stats(stats)
+    save_stats(stats)
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -1318,7 +1421,8 @@ def screen_editor(verbs, stats):
                 break
             v = verbs[i]
             r = 4 + j
-            rowtxt = " %-13s %s " % (clip(v[0], 13), clip(v[4], 36))
+            fr = v[4] + (" · " + v[5] if len(v) > 5 and v[5] else "")
+            rowtxt = " %-13s %s " % (clip(v[0], 13), clip(fr, 36))
             if i == sel:
                 bgc = 236 if int(t * 6) % 2 else 237
                 put(r, bx + 2, B(bgc) + F(WHITE) + BOLD + clip("▸" + rowtxt, 56) + RST)
@@ -1405,12 +1509,12 @@ def confirm_delete(word):
 # ──────────────────────────────────────────────────────────────────────
 
 def screen_form(initial):
-    values = list(initial)
+    values = list(initial) + [""] * (6 - len(initial))
     sel = 0
     sparks = Sparks()
     t0 = time.time()
     shake_until = 0.0
-    is_new = not initial[0]
+    is_new = not values[0]
     while True:
         term_size()
         t = time.time() - t0
@@ -1419,16 +1523,16 @@ def screen_form(initial):
 
         jr = random.randint(-1, 1) if time.time() < shake_until else 0
         pulse = RAINBOW[int(t * 4) % len(RAINBOW)]
-        bw, bh = 66, 11
+        bw, bh = 66, 12
         bx = center_x(" " * bw)
         by = max(1, H // 2 - bh // 2 - 1) + jr
         box(by, bx, bh, bw, F(pulse) + BOLD,
             " NOUVEAU VERBE " if is_new else " MODIFIER LE VERBE ",
             tstyle=F(WHITE) + BOLD, fill=B(236))
 
-        for i in range(5):
+        for i in range(6):
             r = by + 2 + i
-            lab = "%-13s" % COL_LABELS[i]
+            lab = "%-13s" % FORM_LABELS[i]
             val = values[i]
             if i == sel:
                 bcol = [WHITE, RAINBOW[int(t * 8) % len(RAINBOW)]][int(t * 4) % 2]
@@ -1439,7 +1543,8 @@ def screen_form(initial):
                 put(r, bx + 2, F(245) + lab + RST)
                 put(r, bx + 16, F(252) + clip(val or "·", 41) + RST)
 
-        ctext(by + bh, "ENTRÉE champ suivant · ↑↓ champ · ÉCHAP annuler", F(GREY))
+        ctext(by + bh, "réponses multiples : a, b · ENTRÉE suivant · ↑↓ champ · ÉCHAP annuler",
+              F(GREY))
         sparks.step(1 / 20)
         sparks.draw()
         flush()
@@ -1458,17 +1563,17 @@ def screen_form(initial):
             elif k == "QUIT":
                 raise SystemExit(0)
             elif k == "UP":
-                sel = (sel - 1) % 5
+                sel = (sel - 1) % 6
                 sfx("nav")
             elif k == "DOWN":
-                sel = (sel + 1) % 5
+                sel = (sel + 1) % 6
                 sfx("nav")
             elif k == "ENTER":
-                if sel < 4:
+                if sel < 5:
                     sel += 1
                     sfx("nav")
                 else:
-                    if all(v.strip() for v in values):
+                    if all(values[i].strip() for i in range(5)):
                         sfx("ok")
                         sparks.burst(by + 3, W // 2, 22, 2.0, [GREEN, GOLD, WHITE])
                         result = [v.strip() for v in values]
@@ -1483,8 +1588,6 @@ def screen_form(initial):
                 if len(values[sel]) < 40:
                     values[sel] += k[1]
                     sfx("tick")
-            elif isinstance(k, tuple) and k[0] == "CHAR" and k[1] in "mM":
-                SND.toggle_music()
         if stop:
             return result
 
@@ -1515,7 +1618,21 @@ def selftest():
     for word in ["STERK", "VERB!"]:
         assert all(ch in FONT for ch in word), "font incomplète"
     verbs = load_verbs()
-    assert len(verbs) >= 10 and all(len(v) == 5 for v in verbs), "données par défaut"
+    assert len(verbs) >= 10 and all(len(v) == 6 for v in verbs), "données par défaut"
+    assert match_answer("gaf", "geven") is False, "match faux"
+    assert match_answer("  GAF ", "geven, gaf ; dragan") is True, "alternatives"
+    assert match_answer("gaf", "geven/gaf") is True, "alternatives /"
+    assert match_answer("", "x") is False, "vide"
+    assert grade_for(0) == "Novice" and grade_for(999999) == "Légende", "grades"
+    assert grade_for(50000) == "Mage" and grade_for(6000) == "Chevalier", "grades 2"
+    stats = {"verbstats": {"geven": {"f": 2, "o": 0, "s": 0},
+                           "zijn": {"f": 1, "o": 5, "s": 3},
+                           "eten": {"f": 0, "o": 1, "s": 0}}}
+    assert is_hard("geven", stats) and not is_hard("zijn", stats), "mots difficiles"
+    assert not is_hard("eten", stats) and not is_hard("inconnu", stats), "difficiles 2"
+    hs = dict(stats, hard_mode=True)
+    order = pick_order(verbs, 10, hs)
+    assert any(v[0] == "geven" for v in order), "ordre difficile"
     pts, perfect, mult = compute_points(4, 2)
     assert perfect and pts == int((4 * PTS_FIELD + PTS_PERFECT) * mult), "score"
     pts2, perfect2, _ = compute_points(2, 0)
@@ -1528,7 +1645,7 @@ def selftest():
     save_verbs(verbs)
     assert load_verbs() == sorted(verbs, key=lambda v: v[0].lower()), "round-trip json"
     order = pick_order(verbs, 10)
-    assert len(order) == 10 and all(len(v) == 5 for v in order), "ordre de jeu"
+    assert len(order) == 10 and all(len(v) == 6 for v in order), "ordre de jeu"
     print("SELFTEST OK — %d verbes, 4/4 avec combo ×1.5 = %d pts" % (len(verbs), pts))
     return 0
 

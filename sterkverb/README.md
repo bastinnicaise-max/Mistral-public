@@ -27,7 +27,7 @@ est nécessaire pour entendre les bips.
 | Touche | Action |
 |---|---|
 | `←→` | choisir une colonne (en jeu) |
-| `↑↓` | naviguer (menu, éditeur) |
+| `↑↓` | naviguer (menu, éditeur) — `↓` va au bouton FINI |
 | `ENTRÉE` | valider / remplir une colonne |
 | `TAB` | colonne vide suivante |
 | `RETOUR` | effacer |
@@ -37,14 +37,31 @@ est nécessaire pour entendre les bips.
 ## Règles
 
 - 10 verbes par partie, 5 colonnes : INFINITIEF, VERLEDEN IK, VERLEDEN WIJ,
-  VOLTOOID DW., FRANÇAIS — une seule est remplie, à toi de compléter le reste.
+  VOLTOOID DW., FRANÇAIS — une seule est remplie, à toi de compléter le reste
+  (les colonnes vides sont tolérées : ENTRÉE deux fois sur FINI pour valider).
 - 100 pts par colonne juste, +150 si le verbe est parfait,
   combo jusqu'à ×3 en enchaînant les verbes parfaits,
   bonus temps et bonus verbes parfaits en fin de partie.
-- Meilleur score sauvegardé (`sterkverb_record.json`).
+- Meilleur score et points cumulés sauvegardés (`sterkverb_record.json`).
 
-## Éditeur de verbes
+## Réponses multiples et notes
 
-`GÉRER LES VERBES` depuis l'accueil : `A` ajouter, `ENTRÉE` modifier,
-`S` supprimer. Sauvegarde automatique dans `sterkverb_verbes.json`
-(50 verbes fournis par défaut).
+- Dans l'éditeur, sépare les réponses acceptées par des virgules :
+  `geslagen, geslagen` — toute variante est acceptée (`/` marche aussi).
+- Le champ `NOTE (fac.)` ajoute une description courte affichée sous le
+  français, en jeu et en correction : pratique pour distinguer
+  `kunnen` (capacité) de `mogen` (permission).
+
+## Grades
+
+Tes points s'accumulent de partie en partie : Novice, Apprenti, Compagnon,
+Chevalier, Vétéran, Maître, Mage, Légende. Le grade actuel s'affiche sur
+l'accueil, et une montée de grade est fêtée en fin de partie.
+
+## Mode difficile
+
+`MODE : DIFFICILE` dans le menu. Le jeu pioche en priorité (aléatoirement)
+les 10 mots sur lesquels tu as eu le plus de fautes dans toutes tes parties.
+Un mot difficile rapporte le double de points ; réponds juste 3 fois de suite
+pour le maîtriser : bonus +150 et il quitte la liste des difficiles.
+Le mode normal ne retire aucun mot.
