@@ -72,6 +72,15 @@ uint32_t updatingUntil = 0; // garde-fou : l'état retombe tout seul (30 min)
 // utilisateurs impatients rallumer le PC pendant qu'il finit de s'éteindre
 bool pcWasUp = false;
 uint32_t downCooldownUntil = 0;
+// ---- veille anti-crash : rallume le PC après une extinction NON voulue ----
+// (crash, coupure, extinction sauvage) pendant la fenêtre de travail, hors
+// maintenance/mise à jour, et JAMAIS pour un arrêt demandé par le serveur.
+int winStart = 7, winEnd = 18;    // fenêtre de travail (posée par le serveur)
+uint32_t voluntaryUntil = 0;      // le serveur a annoncé une extinction volontaire
+bool wdVoluntary = false;         // cette chute est un arrêt volontaire
+uint32_t wdDownSince = 0;         // début de la chute constatée
+int wdTries = 0;                  // tentatives de rallumage (max 3)
+bool wdBlocked = false;           // abandon pour cet incident
 // démarrage différé armé par le serveur (test du relais) : quand l'heure
 // vient, on n'appuie QUE si le PC est bien éteint (jamais sur un PC allumé)
 bool bootDelayArmed = false;
@@ -188,6 +197,13 @@ bool checkPc() {
       if (i > 0) pcTasksRunning = body.substring(i + 16).toInt();
       i = body.indexOf("\"tasks_waiting\":");
       if (i > 0) pcTasksWaiting = body.substring(i + 16).toInt();
+      // veille anti-crash : extinction volontaire annoncée + fenêtre de travail
+      if (body.indexOf("\"poweroff\":true") >= 0)
+        voluntaryUntil = millis() + 600000UL;
+      i = body.indexOf("\"win_start\":");
+      if (i > 0) winStart = body.substring(i + 12).toInt();
+      i = body.indexOf("\"win_end\":");
+      if (i > 0) winEnd = body.substring(i + 10).toInt();
     }
   }
   http.end();
@@ -307,6 +323,44 @@ void tickBootSequence(bool pcUp) {
     bootPhase = BOOT_NONE;
     pcState = PC_ERROR;
   }
+}
+
+// ---------------- veille anti-crash ----------------
+
+bool inWorkWindow() {
+  time_t t = time(nullptr);
+  struct tm lt;
+  localtime_r(&t, &lt);
+  float h = lt.tm_hour + lt.tm_min / 60.0f;
+  return (float)winStart <= h && h < (float)winEnd;
+}
+
+void tickWatchdog(bool up, uint32_t now) {
+  if (up) {
+    if (wdDownSince || wdTries)
+      Serial.printf("[watchdog] PC de retour (apres %d tentative(s)) : remise a zero\n", wdTries);
+    wdDownSince = 0; wdTries = 0; wdVoluntary = false; wdBlocked = false;
+    return;
+  }
+  if (bootPhase != BOOT_NONE) return;   // démarrage déjà en cours
+  if (maintenance || updating || bootDelayArmed) return;
+  if (wdVoluntary) return;              // arrêt demandé par le serveur : jamais
+  if (!inWorkWindow()) { wdBlocked = false; return; }   // hors 7h-18h : on ne fait rien
+  if (wdDownSince == 0) { wdDownSince = now; return; }  // on note la chute
+  // on attend 90 s après la chute (le cool-down de 60 s couvre l'extinction
+  // en cours), puis 3 min entre chaque tentative (boot + échec constaté)
+  uint32_t wait = (wdTries == 0) ? 90000UL : 180000UL;
+  if (now - wdDownSince < wait) return;
+  if (wdTries >= 3) {
+    wdBlocked = true;
+    Serial.println("[watchdog] 3 tentatives echouees : abandon pour cet incident");
+    return;
+  }
+  wdTries++;
+  wdDownSince = now;
+  Serial.printf("[watchdog] extinction non voulue pendant la fenetre %dh-%dh : rallumage (essai %d/3)\n",
+                winStart, winEnd, wdTries);
+  startBootSequence();
 }
 
 // ---------------- réveil programmé ----------------
@@ -922,11 +976,15 @@ void loop() {
       if (discoverPcViaMdns()) up = checkPc();
     }
     if (!up && pcWasUp && bootPhase == BOOT_NONE) {
-      // le PC vient de s'éteindre : cool-down avant un nouvel allumage
+      // le PC vient de s'éteindre : cool-down avant un nouvel allumage, et
+      // la veille anti-crash note si cet arrêt était volontaire ou non
       downCooldownUntil = millis() + 60000UL;
-      Serial.println("[cooldown] extinction detectee : allumage bloque 60 s");
+      wdVoluntary = (millis() < voluntaryUntil);
+      Serial.printf("[cooldown] extinction detectee : allumage bloque 60 s (%s)\n",
+                    wdVoluntary ? "arret volontaire" : "cause inconnue");
     }
     pcWasUp = up;
+    tickWatchdog(up, now);
     if (bootPhase == BOOT_NONE) pcState = up ? PC_ON : PC_OFF;
     tickBootSequence(up);
     if (bootDelayArmed && now >= bootDelayAt) {
