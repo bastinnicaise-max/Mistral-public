@@ -211,6 +211,29 @@ Le navigateur sonde `GET /api/hb` (heartbeat, ~5 s) :
   nouvel appui pendant que le PC finit de s'arrêter. Le démarrage différé
   armé par le serveur (`/api/boot_delay`, test complet) n'est pas concerné.
 
+## Veille anti-crash (rallumage automatique)
+
+Si le PC tombe **sans raison** (crash, coupure, extinction sauvage), l'ESP32
+le détecte (il répondait au ping, il ne répond plus), attend 90 s, puis le
+rallume via le relais — **3 tentatives maximum** (3 min d'écart entre essais,
+le temps de booter et constater l'échec), puis il abandonne pour cet
+incident. Conditions TOUTES requises :
+- fenêtre de travail uniquement (7h–18h, la même que le serveur, reçue dans
+  le ping `/esp32/ping` via `win_start`/`win_end`) ;
+- maintenance et mise à jour désactivées (dernier état poussé par le
+  serveur) ;
+- extinction **non volontaire** : le ping annonce `poweroff: true` pendant
+  10 min après tout arrêt demandé par le serveur (admin, fin de fenêtre,
+  test complet, mise à jour) → jamais de rallumage dans ce cas ;
+- aucun démarrage déjà en cours ou armé (`/api/boot_delay` du test complet).
+
+Dès que le PC revient, les compteurs sont remis à zéro. En dehors de la
+fenêtre, le watchdog est suspendu (sans perdre l'incident en cours : si le
+PC a crashé à 17h58, il sera retenté à 7h). La reprise des tâches après
+redémarrage est déjà assurée par le serveur (`recover_after_boot` : vidéos
+reprises part1+concat, téléchargements .part, zips depuis le début,
+conclusion des tâches de test/mise à jour).
+
 ## Test complet (résultats)
 
 La tâche `selftest` (priorité 100) lance une large batterie : ffmpeg/ffprobe/

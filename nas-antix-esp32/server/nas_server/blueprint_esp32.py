@@ -17,12 +17,19 @@ def _check_token():
 def _pc_state():
     running = db.q1("SELECT COUNT(*) AS n FROM tasks WHERE status='running'")["n"]
     waiting = db.q1("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('pending','paused')")["n"]
+    po = float(app_settings.get("poweroff_sent", 0) or 0)
     return {
         "ok": True,
         "time": int(time.time()),
         "tasks_running": running,
         "tasks_waiting": waiting,
         "tasks_paused_flag": app_settings.get("tasks_paused") == "1",
+        # extinction volontaire recente (< 10 min) : l'ESP32 s'en sert pour sa
+        # veille anti-crash (ne JAMAIS rallumer un arret demande par le serveur)
+        "poweroff": bool(po and time.time() - po < 600),
+        # fenetre de travail : le firmware l'utilise pour sa veille anti-crash
+        "win_start": int(app_settings.get_float("window_start", 7)),
+        "win_end": int(app_settings.get_float("window_end", 18)),
     }
 
 
