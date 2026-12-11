@@ -329,16 +329,25 @@ def get_key(timeout=0.0):
 # Son : effets + musique, 100% PC-speaker via `beep`
 # ──────────────────────────────────────────────────────────────────────
 
-MELODY = [
-    (440, 150), (0, 30), (523, 150), (0, 30), (659, 150), (0, 30), (587, 150), (0, 30),
-    (659, 150), (0, 30), (784, 300), (0, 60),
-    (440, 150), (0, 30), (523, 150), (0, 30), (659, 150), (0, 30), (880, 150), (0, 30),
-    (784, 150), (0, 30), (659, 300), (0, 90),
-    (523, 150), (0, 30), (587, 150), (0, 30), (659, 150), (0, 30), (784, 150), (0, 30),
-    (880, 200), (0, 30), (784, 200), (0, 30), (659, 200), (0, 30), (587, 300), (0, 90),
-    (440, 150), (0, 30), (523, 150), (0, 30), (659, 150), (0, 30), (880, 300), (0, 60),
-    (1047, 150), (0, 30), (988, 150), (0, 30), (880, 150), (0, 30), (784, 300), (0, 150),
+# Musique : pouls régulier (~145 BPM) — la basse marque les temps 1 et 3,
+# la mélodie remplit les croches : un métronome que l'oreille peut suivre.
+_MELODY_BARS = [
+    ((220, 659, 523, 659), (220, 880, 784, 659)),
+    ((220, 659, 523, 659), (220, 587, 523, 587)),
+    ((175, 523, 440, 523), (175, 698, 659, 523)),
+    ((196, 494, 587, 784), (196, 880, 784, 659)),
+    ((220, 659, 523, 659), (220, 880, 1047, 880)),
+    ((175, 698, 659, 698), (175, 523, 587, 659)),
+    ((196, 587, 494, 587), (196, 784, 659, 587)),
+    ((220, 440, 523, 659), (220, 784, 659, 523)),
 ]
+MELODY = []
+for _bar in _MELODY_BARS:
+    for _half in _bar:
+        for _f in _half:
+            MELODY.append((_f, 150))
+            MELODY.append((0, 50))
+MELODY.append((0, 200))
 
 
 def build_notes(name, **kw):
@@ -381,6 +390,10 @@ def build_notes(name, **kw):
         return [(f, 40, 0), (int(f * 1.25), 75, 20)]
     if name == "pop":
         return [(900, 22, 0), (1250, 22, 0)]
+    if name == "good":
+        return [(659, 55, 0), (988, 100, 20)]
+    if name == "filled":
+        return [(440, 55, 0), (440, 55, 45)]
     return []
 
 
@@ -761,6 +774,8 @@ def verb_round(verb, idx, total_n, score, streak, game_t0):
     sparks = Sparks()
     popups = Popups()
     shake_until = 0.0
+    fini_armed = False
+    last_col = sel
     t0 = time.time()
 
     def finish():
@@ -877,34 +892,61 @@ def verb_round(verb, idx, total_n, score, streak, game_t0):
             if mode == "nav":
                 if k == "LEFT":
                     sel = (sel - 1) % 6
+                    fini_armed = False
+                    if sel != 5:
+                        last_col = sel
                     sfx("nav")
                 elif k == "RIGHT":
                     sel = (sel + 1) % 6
+                    fini_armed = False
+                    if sel != 5:
+                        last_col = sel
                     sfx("nav")
                 elif k == "TAB":
                     nxt = next((i for i in list(range(sel + 1, 5)) + list(range(0, sel))
                                 if fills[i] is None and i != reveal), sel)
                     if nxt != sel:
                         sel = nxt
+                        last_col = sel
+                        fini_armed = False
                         sfx("nav")
-                elif k in ("UP", "DOWN"):
-                    sfx("tick")
+                elif k == "DOWN":
+                    if sel != 5:
+                        last_col = sel
+                        sel = 5
+                        fini_armed = False
+                        sfx("nav")
+                    else:
+                        sfx("tick")
+                elif k == "UP":
+                    if sel == 5:
+                        sel = last_col
+                        fini_armed = False
+                        sfx("nav")
+                    else:
+                        sfx("tick")
                 elif k == "ENTER":
                     if sel == 5:
-                        if all(v is not None for v in fills):
+                        empties = sum(1 for v in fills if v is None)
+                        if empties == 0 or fini_armed:
                             sfx("select")
                             result = finish()
                             stop = True
                             break
-                        sfx("err")
-                        shake_until = time.time() + 0.35
-                        popups.add("Remplis toutes les colonnes !", FINI_row - 1, W // 2, RED, 1.2)
-                    elif sel == reveal:
-                        sfx("tick")
-                        popups.add("déjà rempli !", cols_top - 1, x0 + sel * (cw + gap) + cw // 2, GREY, 0.8)
+                        fini_armed = True
+                        sfx("back")
+                        popups.add("%d vide%s — ENTRÉE encore pour valider" % (
+                            empties, "s" if empties > 1 else ""), FINI_row - 1, W // 2, 208, 1.8)
+                    elif fills[sel] is not None:
+                        sfx("filled")
+                        if sel == reveal:
+                            popups.add("déjà rempli !", cols_top - 1, x0 + sel * (cw + gap) + cw // 2, GREY, 0.8)
+                        else:
+                            mode = "input"
+                            text = fills[sel]
                     else:
                         mode = "input"
-                        text = fills[sel] or ""
+                        text = ""
                         sfx("select")
                 elif k == "ESC":
                     sfx("back")
@@ -978,10 +1020,10 @@ class Popups:
 def verb_result_screen(verb, fills, correctness, points, perfect, mult,
                        streak, idx, total_n, score):
     sparks = Sparks()
-    sfx("riser")
     t0 = time.time()
-    riser_end = t0 + 1.0
     budget = 0.0
+    last_done = -1
+    skip = False
 
     lines = []
     for i in range(5):
@@ -998,7 +1040,6 @@ def verb_result_screen(verb, fills, correctness, points, perfect, mult,
 
     shown_pts = 0
     points_shown = False
-    boom_done = False
     encour = random.choice(ENCOURAGEMENTS) if perfect else ""
     while True:
         term_size()
@@ -1006,13 +1047,9 @@ def verb_result_screen(verb, fills, correctness, points, perfect, mult,
         frame_begin()
         draw_stars(now - t0)
 
-        box(1, center_x(" " * 64), H - 5, 64, F(CYAN) + BOLD,
+        bx = center_x(" " * 64)
+        box(1, bx, H - 5, 64, F(CYAN) + BOLD,
             " VERBE %d/%d — CORRECTION " % (idx + 1, total_n), tstyle=F(WHITE) + BOLD)
-
-        if now >= riser_end and not boom_done:
-            boom_done = True
-            sfx("explosion")
-            sparks.burst(H // 2, W // 2, 26, 2.4)
 
         vis = int(budget)
         budget += 2.2
@@ -1029,16 +1066,20 @@ def verb_result_screen(verb, fills, correctness, points, perfect, mult,
             o3 = o2 + 2
             o4 = o3 + len(mark)
             o5 = o4 + 2
-            put(r, 6, F(245) + full[:min(L, o1)] + RST)
+            put(r, bx + 5, F(245) + full[:min(L, o1)] + RST)
             if L > o1:
-                put(r, 6 + o1, (F(GREEN) if ok else F(WHITE)) + BOLD + full[o1:min(L, o2)] + RST)
+                put(r, bx + 5 + o1, (F(GREEN) if ok else F(WHITE)) + BOLD + full[o1:min(L, o2)] + RST)
             if L > o3:
-                put(r, 6 + o3, (F(GREEN) if ok else F(RED)) + BOLD + full[o3:min(L, o4)] + RST)
+                put(r, bx + 5 + o3, (F(GREEN) if ok else F(RED)) + BOLD + full[o3:min(L, o4)] + RST)
             if corr and L > o5:
                 cstyle = F(GREEN) + BOLD
                 if int(now * 5) % 2:
                     cstyle = F(226) + BOLD
-                put(r, 6 + o5, cstyle + full[o5:L] + RST)
+                put(r, bx + 5 + o5, cstyle + full[o5:L] + RST)
+            if L >= len(full) and li > last_done:
+                last_done = li
+                if not skip:
+                    sfx("good" if ok else "err")
             remaining -= len(full)
             r += 1
 
@@ -1049,19 +1090,19 @@ def verb_result_screen(verb, fills, correctness, points, perfect, mult,
                     sfx("perfect")
                     sparks.burst(H // 2, W // 2, 30, 2.2, [GOLD, 226, WHITE])
                 else:
-                    sfx("ok")
+                    sfx("pop")
             shown_pts = min(points, shown_pts + max(1, points // 20))
             rr = r + 1
-            put(rr, 6, F(WHITE) + BOLD + "POINTS  : +%d" % shown_pts + RST)
+            put(rr, bx + 5, F(WHITE) + BOLD + "POINTS  : +%d" % shown_pts + RST)
             if mult > 1:
-                put(rr + 1, 6, F(208) + BOLD + "COMBO   : ×%.2f  (série de %d verbes parfaits)" % (mult, streak) + RST)
+                put(rr + 1, bx + 5, F(208) + BOLD + "COMBO   : ×%.2f  (série de %d verbes parfaits)" % (mult, streak) + RST)
                 rr += 1
             if perfect:
                 if int(now * 4) % 2:
-                    put(rr + 1, 6, F(GOLD) + BOLD + "VERBE PARFAIT ! +150   " + encour + RST)
+                    put(rr + 1, bx + 5, F(GOLD) + BOLD + "VERBE PARFAIT ! +150   " + encour + RST)
                 else:
-                    put(rr + 1, 6, F(GOLD) + BOLD + " " * (len(encour) + 20) + RST)
-            put(rr + 2, 6, F(GOLD) + BOLD + "SCORE TOTAL : %d" % score + RST)
+                    put(rr + 1, bx + 5, F(GOLD) + BOLD + " " * (len(encour) + 20) + RST)
+            put(rr + 2, bx + 5, F(GOLD) + BOLD + "SCORE TOTAL : %d" % score + RST)
             ctext(H - 4, "─── ENTRÉE pour continuer ───", F(CYAN) if int(now * 3) % 2 else F(240))
 
         sparks.step(1 / 20)
@@ -1079,7 +1120,11 @@ def verb_result_screen(verb, fills, correctness, points, perfect, mult,
                     done = True
                     break
                 budget = float(total_chars)
-                sfx("pop")
+                skip = True
+                if not perfect and any(not ok for _, _, _, _, ok in lines):
+                    sfx("err")
+                else:
+                    sfx("pop")
             if k == "QUIT":
                 raise SystemExit(0)
         if done:
@@ -1115,20 +1160,21 @@ def game_end_screen(score, elapsed, perfects, n_verb, stats):
             sfx("explosion")
             sparks.burst(H // 2 - 2, W // 2, 34, 2.8)
 
-        box(2, center_x(" " * 60), H - 5, 60, F(GOLD) + BOLD, " FIN DE LA PARTIE ", tstyle=F(WHITE) + BOLD)
-        put(4, center_x(" " * 60) + 2, F(CYAN) + BOLD + "%d verbes · temps %s" % (n_verb, fmt_time(elapsed)) + RST)
+        bx = center_x(" " * 60)
+        box(2, bx, H - 5, 60, F(GOLD) + BOLD, " FIN DE LA PARTIE ", tstyle=F(WHITE) + BOLD)
+        put(4, bx + 2, F(CYAN) + BOLD + "%d verbes · temps %s" % (n_verb, fmt_time(elapsed)) + RST)
 
         if stage == 1:
             shown = min(score, shown + max(1, score // 25))
             if shown % max(1, score // 50) < 2:
                 sfx("tick")
-            put(6, 8, F(WHITE) + BOLD + "SCORE VERBES      : %d" % shown + RST)
+            put(6, bx + 6, F(WHITE) + BOLD + "SCORE VERBES      : %d" % shown + RST)
             if shown >= score:
                 stage = 2
                 stage_t = now
                 sfx("pop")
         else:
-            put(6, 8, F(WHITE) + BOLD + "SCORE VERBES      : %d" % score + RST)
+            put(6, bx + 6, F(WHITE) + BOLD + "SCORE VERBES      : %d" % score + RST)
         if stage == 2:
             stage = 3
             stage_t = now
@@ -1137,12 +1183,12 @@ def game_end_screen(score, elapsed, perfects, n_verb, stats):
             if stage == 3 and now - stage_t > 0.35:
                 stage = 4
                 sfx("pop")
-            put(7, 8, F(CYAN) + BOLD + "BONUS TEMPS       : +%d" % time_bonus + RST)
+            put(7, bx + 6, F(CYAN) + BOLD + "BONUS TEMPS       : +%d" % time_bonus + RST)
         if stage >= 4:
             if stage == 4 and now - stage_t > 0.35:
                 stage = 5
                 sfx("pop")
-            put(8, 8, F(CYAN) + BOLD + "VERBES PARFAITS   : %d × %d = +%d" % (perfects, END_BONUS_PERFECT, perfect_bonus) + RST)
+            put(8, bx + 6, F(CYAN) + BOLD + "VERBES PARFAITS   : %d × %d = +%d" % (perfects, END_BONUS_PERFECT, perfect_bonus) + RST)
         if stage >= 5:
             big = "SCORE FINAL : %d" % final
             put(10, center_x(big), F(GOLD) + BOLD + big + RST)
@@ -1476,7 +1522,7 @@ def selftest():
     assert not perfect2 and pts2 == 2 * PTS_FIELD, "score 2"
     for name in ["move", "nav", "select", "back", "tick", "del", "commit", "ok", "err",
                  "perfect", "riser", "explosion", "whoosh", "fanfare", "record", "sad",
-                 "combo", "pop"]:
+                 "combo", "pop", "good", "filled"]:
         notes = build_notes(name, streak=3)
         assert notes and all(f > 0 and l > 0 for f, l, _ in notes), "effet " + name
     save_verbs(verbs)
