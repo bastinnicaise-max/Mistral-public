@@ -25,6 +25,7 @@ import math
 import os
 import queue
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -132,13 +133,12 @@ COL_LABELS = ["INFINITIEF", "VERLEDEN IK", "VERLEDEN WIJ", "VOLTOOID DW.", "FRAN
 ENCOURAGEMENTS = ["TOP !", "GÉNIAL !", "PERFECT !", "BIEN JOUÉ !", "GOED ZO !", "STARK !", "FORMIDABLE !"]
 
 W, H = 100, 32
-OUT = []
 _rng = random.Random(7)
 STARS = [(_rng.randrange(0, 40), _rng.randrange(0, 110), _rng.random() * 6) for _ in range(110)]
 
 
 # ──────────────────────────────────────────────────────────────────────
-# Sortie écran
+# Sortie écran : repaint complet (grille de cellules) — zéro résidu
 # ──────────────────────────────────────────────────────────────────────
 
 def term_size():
@@ -146,9 +146,45 @@ def term_size():
     W, H = shutil.get_terminal_size((100, 32))
 
 
+GRID = None
+_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
+
+
+def frame_begin(keep=False):
+    """Nouvelle frame : grille vide, ou copie de la frame précédente (overlays)."""
+    global GRID
+    if keep and GRID is not None:
+        GRID = [row[:] for row in GRID]
+    else:
+        GRID = [[[" ", ""] for _ in range(W)] for _ in range(H)]
+
+
 def put(r, c, s):
-    if 0 <= r < H and 0 <= c < W:
-        OUT.append(AT(r, c) + s)
+    if GRID is None or not (0 <= r < H) or c >= W or not s:
+        return
+    row = GRID[r]
+    style = ""
+    i = 0
+    n = len(s)
+    cc = c
+    while i < n:
+        ch = s[i]
+        if ch == ESC:
+            m = _CSI_RE.match(s, i)
+            if m:
+                code = m.group(0)
+                if code == RST:
+                    style = ""
+                else:
+                    style += code
+                i = m.end()
+                continue
+            i += 1
+            continue
+        if 0 <= cc < W:
+            row[cc] = (ch, style)
+        cc += 1
+        i += 1
 
 
 def ctext(r, s, style=""):
@@ -156,9 +192,22 @@ def ctext(r, s, style=""):
 
 
 def flush():
-    sys.stdout.write("".join(OUT) + RST)
+    if GRID is None:
+        return
+    parts = []
+    for r in range(H):
+        row = GRID[r]
+        parts.append(AT(r, 0))
+        style = None
+        for ch, st in row:
+            if st != style:
+                parts.append(st if st else (RST if style else ""))
+                style = st
+            parts.append(ch)
+        if style:
+            parts.append(RST)
+    sys.stdout.write("".join(parts))
     sys.stdout.flush()
-    del OUT[:]
 
 
 def clip(s, n):
@@ -575,17 +624,17 @@ def draw_stars(t):
 
 def wipe():
     sfx("whoosh")
-    for x in range(0, W, 2):
+    for x in range(W):
         col = RAINBOW[(x // 4) % len(RAINBOW)]
         for r in range(H):
             sys.stdout.write(AT(r, x) + F(col) + "█" + RST)
         sys.stdout.flush()
-        time.sleep(0.003)
-    for x in range(0, W, 2):
+        time.sleep(0.0015)
+    for x in range(W):
         for r in range(H):
             sys.stdout.write(AT(r, x) + " ")
         sys.stdout.flush()
-        time.sleep(0.001)
+        time.sleep(0.0005)
     sys.stdout.write(ESC + "[2J" + AT(0, 0))
     sys.stdout.flush()
 
@@ -604,7 +653,7 @@ def screen_home(stats, nverbs):
         term_size()
         t = time.time() - t0
         small = H < 30
-        OUT.append(AT(0, 0))
+        frame_begin()
         draw_stars(t)
         draw_banner(t, 2, single=small)
         if not small:
@@ -683,7 +732,7 @@ def quit_confirm():
     while True:
         term_size()
         t = time.time() - t0
-        OUT.append(AT(0, 0))
+        frame_begin(keep=True)
         bw, bh = 46, 5
         bx, by = center_x(" " * bw), H // 2 - 2
         pulse = [RED, WHITE][int(t * 5) % 2]
@@ -723,7 +772,7 @@ def verb_round(verb, idx, total_n, score, streak, game_t0):
         now = time.time()
         t = now - t0
         dt = 1 / 20
-        OUT.append(AT(0, 0))
+        frame_begin()
         draw_stars(t)
 
         jr = random.randint(-1, 1) if now < shake_until else 0
@@ -954,7 +1003,7 @@ def verb_result_screen(verb, fills, correctness, points, perfect, mult,
     while True:
         term_size()
         now = time.time()
-        OUT.append(AT(0, 0))
+        frame_begin()
         draw_stars(now - t0)
 
         box(1, center_x(" " * 64), H - 5, 64, F(CYAN) + BOLD,
@@ -1058,7 +1107,7 @@ def game_end_screen(score, elapsed, perfects, n_verb, stats):
         term_size()
         now = time.time()
         t = now - t0
-        OUT.append(AT(0, 0))
+        frame_begin()
         draw_stars(t)
 
         if now >= riser_end and stage == 0:
@@ -1153,7 +1202,7 @@ def pick_order(verbs, n):
 
 def play_game(verbs, stats):
     if not verbs:
-        OUT.append(AT(0, 0))
+        frame_begin()
         ctext(H // 2, "Aucun verbe ! Ajoute-en dans l'éditeur.", F(RED))
         flush()
         time.sleep(1.5)
@@ -1199,7 +1248,7 @@ def screen_editor(verbs, stats):
         term_size()
         rows = max(6, H - 16)
         t = time.time() - t0
-        OUT.append(AT(0, 0))
+        frame_begin()
         draw_stars(t)
 
         n = len(verbs)
@@ -1290,7 +1339,7 @@ def confirm_delete(word):
     while True:
         term_size()
         t = time.time() - t0
-        OUT.append(AT(0, 0))
+        frame_begin(keep=True)
         bw, bh = 46, 5
         bx, by = center_x(" " * bw), H // 2 - 2
         pulse = [RED, WHITE][int(t * 5) % 2]
@@ -1319,7 +1368,7 @@ def screen_form(initial):
     while True:
         term_size()
         t = time.time() - t0
-        OUT.append(AT(0, 0))
+        frame_begin()
         draw_stars(t)
 
         jr = random.randint(-1, 1) if time.time() < shake_until else 0
@@ -1404,7 +1453,7 @@ def goodbye():
     t0 = time.time()
     while time.time() - t0 < 1.4:
         term_size()
-        OUT.append(AT(0, 0))
+        frame_begin()
         t = time.time() - t0
         msg = " TOT ZIENS ! À bientôt, champion des verbes ! "
         ctext(H // 2, msg, F(RAINBOW[int(t * 8) % len(RAINBOW)]) + BOLD)
