@@ -655,6 +655,19 @@ def _worker_tick():
         if sp.get("_phase") == "restart":
             _finish_sysupdate(st2)
             return
+    # mise a jour logicielle via ZIP : PRIORITAIRE. Des qu'une est en file :
+    # aucune nouvelle tache ne demarre (ni telechargement ni encodage) et on
+    # attend la fin des taches EN COURS (le reboot ne doit en tuer aucune) ;
+    # puis la mise a jour part, hors fenetre comprise.
+    prio_up = db.q1("SELECT * FROM tasks WHERE kind='sysupdate' AND status='pending' "
+                    "ORDER BY priority DESC, id LIMIT 1")
+    if prio_up:
+        running = db.q1("SELECT COUNT(*) AS n FROM tasks WHERE status='running' "
+                        "AND kind != 'sysupdate'")["n"]
+        if running:
+            return
+        _start_sysupdate(prio_up)
+        return
     if not in_window():
         pause_all()
         # la mise à jour des modules et le test complet sont prioritaires :
