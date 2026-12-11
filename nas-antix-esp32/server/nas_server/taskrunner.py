@@ -527,8 +527,11 @@ def queue_view(user_id=None):
     parallèles) + ETA en temps de travail + heure de fin prévue (pause nocturne
     incluse)."""
     speed = float(app_settings.get("encode_speed", 1.5) or 1.5)
+    # tri identique au dispatch reel (priority DESC, id) : sans lui, une tache
+    # prioritaire creee plus tard (mise a jour ZIP) s'affichait apres les
+    # anciennes alors qu'elle passera devant
     rows = db.q("SELECT * FROM tasks WHERE status IN ('running','pending') ORDER BY "
-                "CASE WHEN status='running' THEN 0 ELSE 1 END, id")
+                "CASE WHEN status='running' THEN 0 ELSE 1 END, priority DESC, id")
     now = time.time()
     dl_clock = 0.0
     enc_clock = 0.0

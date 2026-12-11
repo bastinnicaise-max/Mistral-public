@@ -193,13 +193,14 @@ maintenance.
 
 ## Redirection des navigateurs à l'extinction
 
-Le navigateur sonde `GET /api/hb` (heartbeat, ~5 s) :
+Le navigateur sonde `GET /api/hb` (heartbeat adaptatif : 3 s en temps normal,
+1 s dès le premier échec) :
 `{"ok", "maintenance", "shutdown", "esp_url", "server_time"}`.
-- extinction annoncée (`poweroff_sent` < 5 min : arrêt admin, test complet,
-  `sudo reboot` d'une mise à jour) → bandeau « Le NAS s'éteint… » puis
-  redirection vers `esp_url` (la page de l'ESP32) après 4 s ;
-- serveur mort sans avertissement (arrêt manuel du PC, coupure) → 3 échecs de
-  suite (~15 s) → même redirection ;
+- extinction annoncée (`poweroff_sent` rafraîchi à chaque demande : arrêt
+  admin, test complet, `sudo reboot` d'une mise à jour) → bandeau « Le NAS
+  s'éteint… » puis redirection vers `esp_url` (la page de l'ESP32) après 3 s ;
+- serveur mort sans avertissement (arrêt manuel du PC, coupure) → 2 échecs
+  (~4-5 s) → même redirection ;
 - `esp_url` est **résolue en IP par le serveur** (`powerctl.esp_url_clients()`),
   car tous les clients ne savent pas résoudre le mDNS « .local » (Android,
   Windows sans Bonjour) : sinon la redirection atterrissait sur « impossible
