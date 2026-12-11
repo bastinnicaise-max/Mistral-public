@@ -141,7 +141,11 @@ L'admin envoie le zip du dépôt (GitHub → Code → Download ZIP) via
 `POST /api/admin/sysupdate/fetch` (URL github.com/codeload.github.com, par
 défaut la branche main). Statut : `GET /api/admin/sysupdate/status`.
 
-La tâche prioritaire `kind="sysupdate"` (priority 99), dans cet ordre :
+La tâche prioritaire `kind="sysupdate"` (priority 99) est **prioritaire sur
+tout** : dès qu'une est en file, aucune nouvelle tâche (téléchargement,
+encodage…) ne démarre, et elle part dès que les tâches **en cours** sont
+terminées (le reboot ne doit en tuer aucune) — même hors fenêtre horaire.
+Déroulé, dans cet ordre :
 télécharge si besoin → dézippe dans tmp → **supprime le zip** → vérifie la
 structure (server/nas_server, scripts/install_antix.sh, esp32/) et compile le
 code Python → **1) mise à jour de l'ESP32 par OTA** (avant toute
