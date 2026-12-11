@@ -144,10 +144,17 @@ function hbShowShutdown() {
   HB_REDIRECT = true;
   const o = document.getElementById("downOverlay");
   if (o) o.classList.remove("hidden");
-  setTimeout(() => { location.href = HB_ESP; }, 4000);
+  setTimeout(() => { location.href = HB_ESP; }, 3000);
+}
+
+let HB_TIMER = null;
+function hbLater(ms) {
+  if (HB_TIMER) clearTimeout(HB_TIMER);
+  HB_TIMER = setTimeout(hbTick, ms);
 }
 
 async function hbTick() {
+  if (HB_REDIRECT) return;
   try {
     const r = await fetch("/api/hb", { cache: "no-store" });
     const d = await r.json();
@@ -155,16 +162,19 @@ async function hbTick() {
     HB_FAILS = 0;
     const b = document.getElementById("mtBanner");
     if (b) b.classList.toggle("hidden", !d.maintenance);
-    if (d.shutdown) hbShowShutdown();
+    if (d.shutdown) { hbShowShutdown(); return; }   // extinction annoncee : on y va
+    hbLater(3000);
   } catch (e) {
+    // serveur inaccessible (arret manuel, coupure, extinction en cours) :
+    // on sonde vite (1 s) et 2 echecs suffisent, pas la peine d'attendre
     HB_FAILS++;
-    if (HB_FAILS >= 3) hbShowShutdown();
+    if (HB_FAILS >= 2) { hbShowShutdown(); return; }
+    hbLater(1000);
   }
 }
 
 function startHeartbeat() {
   hbTick();
-  setInterval(hbTick, 5000);
 }
 
 async function loadAdminTasks() {

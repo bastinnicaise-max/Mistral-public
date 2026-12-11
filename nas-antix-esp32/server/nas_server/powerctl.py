@@ -230,10 +230,15 @@ def esp32_shutdown_request():
 
 
 def _do_poweroff(reason):
+    # poweroff_sent est RAFRAICI a chaque demande : c'est lui qui declenche la
+    # redirection immediate des navigateurs vers l'ESP32 via /api/hb. L'ancien
+    # anti-rebond (return sans rien faire pendant 2 min) pouvait avaler un
+    # « arret immediat » sans meme annoncer l'extinction.
+    now = time.time()
     last = float(app_settings.get("poweroff_sent", 0) or 0)
-    if time.time() - last < 120:
-        return
-    app_settings.set("poweroff_sent", time.time())
+    app_settings.set("poweroff_sent", now)
+    if last > 0 and now - last < 120:
+        return   # extinction deja lancee il y a moins de 2 min : on ne relance pas
     db.log_activity(None, "poweroff", reason)
     try:
         subprocess.Popen([SUDO, POWEROFF_CMD])
@@ -280,11 +285,15 @@ def _tick():
         "SELECT COUNT(*) AS n FROM tasks WHERE status='paused'"
     )["n"]
 
-    # Graceful shutdown requested by the ESP32 (or admin): finish active work first.
+    # Graceful shutdown requested by the ESP32 (or admin): finish ACTIVE work
+    # only. Seules les taches EN COURS retiennent l'arret ; les taches en
+    # attente/en pause ne bloquent plus (un reveil est programme pour qu'elles
+    # reprennent au prochain boot), et les taches finies/annulees n'ont jamais
+    # du compter.
     if app_settings.get("esp_shutdown_request") == "1":
-        if running == 0 and pending == 0:
+        if running == 0:
             app_settings.set("esp_shutdown_request", 0)
-            if paused > 0:
+            if pending > 0 or paused > 0:
                 schedule_wake(w_start, 0)
             _do_poweroff("arret gracieux demande (ESP32/admin)")
         return
