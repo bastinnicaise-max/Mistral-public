@@ -277,7 +277,20 @@ incident. Conditions TOUTES requises :
 - extinction **non volontaire** : le ping annonce `poweroff: true` pendant
   10 min après tout arrêt demandé par le serveur (admin, fin de fenêtre,
   test complet, mise à jour) → jamais de rallumage dans ce cas ;
+  s'y ajoutent `POST /api/manual_off` (jeton) — appelé par le hook d'arrêt
+  `/etc/rc0.d`/`/etc/rc6.d` du serveur (`nas-manual-off`, avant la coupure
+  du réseau) lors d'une extinction/reboot **manuel** (bouton, interface
+  graphique, `sudo poweroff`/`sudo reboot`) — et l'arrêt forcé admin
+  (`/api/force_off` arme lui-même le drapeau). Sans ces annonces, chaque
+  extinction manuelle faisait rallumer le PC 90 s plus tard ;
 - aucun démarrage déjà en cours ou armé (`/api/boot_delay` du test complet).
+
+En maintenance, **aucun allumage ni arrêt automatique n'importe où** :
+- côté ESP32 : veille anti-crash et réveil programmé (7h) suspendus ;
+- côté serveur : pas d'extinction pour inactivité ni en fin de fenêtre
+  (seules les demandes explicites admin/ESP32 passent) ;
+- la maintenance est ré-affirmée à l'ESP32 toutes les 30 s tant qu'elle est
+  active (l'état de la carte est en RAM : il survit à un reboot de la carte).
 
 Dès que le PC revient, les compteurs sont remis à zéro. En dehors de la
 fenêtre, le watchdog est suspendu (sans perdre l'incident en cours : si le

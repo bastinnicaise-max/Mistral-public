@@ -239,6 +239,15 @@ chown root:root "$APP_DIR/do-update.sh"
 step "7/9 Démarrage automatique au boot"
 install -m 755 "$SRC_DIR/init.d/nas-server" /etc/init.d/nas-server
 update-rc.d nas-server defaults >/dev/null
+# hook d'extinction MANUELLE (rc0.d/rc6.d, avant sendsigs et la coupure du
+# réseau) : prévient l'ESP32 pour que la veille anti-crash ne rallume PAS le
+# PC après un arrêt manuel (bouton, interface graphique, sudo poweroff/reboot)
+install -m 755 "$SRC_DIR/scripts/manual-off.py" "$APP_DIR/manual-off.py"
+install -m 755 "$SRC_DIR/init.d/nas-manual-off" /etc/init.d/nas-manual-off
+update-rc.d -f nas-manual-off remove >/dev/null 2>&1 || true
+update-rc.d nas-manual-off stop 19 0 6 . >/dev/null
+ls -l /etc/rc0.d/ | grep -q nas-manual-off || ln -sf /etc/init.d/nas-manual-off /etc/rc0.d/S19nas-manual-off
+ls -l /etc/rc6.d/ | grep -q nas-manual-off || ln -sf /etc/init.d/nas-manual-off /etc/rc6.d/S19nas-manual-off
 if [ -d /run/systemd/system ]; then
   install -m 644 "$SRC_DIR/systemd/nas-server.service" /etc/systemd/system/
   systemctl daemon-reload 2>/dev/null || true
