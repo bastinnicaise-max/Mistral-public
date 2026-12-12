@@ -223,6 +223,16 @@ def clip(s, n):
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
+def marquee(txt, width, t, speed=5.0):
+    txt = (txt or "").strip()
+    if len(txt) <= width:
+        return txt.center(width)
+    pad = txt + " · "
+    n = len(pad)
+    off = int(t * speed) % n
+    return (pad + pad)[off:off + width]
+
+
 def center_x(s):
     return max(0, (W - len(s)) // 2)
 
@@ -338,7 +348,21 @@ def get_key(timeout=0.0):
 
 # Musique : pouls régulier (~145 BPM) — la basse marque les temps 1 et 3,
 # la mélodie remplit les croches : un métronome que l'oreille peut suivre.
-_MELODY_BARS = [
+# Trois pistes : "game" (énergique), "menu" (calme), "editor" (concentré).
+# Chaque piste se termine sur la note qui ouvre la suivante : boucle sans accroc.
+
+def _build_track(bars, note, gap):
+    out = []
+    for bar in bars:
+        ev = []
+        for half in bar:
+            for f in half:
+                ev.append((f, note))
+                ev.append((0, gap))
+        out.append(ev)
+    return out
+
+_GAME_BARS = [
     ((220, 659, 523, 659), (220, 880, 784, 659)),
     ((220, 659, 523, 659), (220, 587, 523, 587)),
     ((175, 523, 440, 523), (175, 698, 659, 523)),
@@ -346,15 +370,25 @@ _MELODY_BARS = [
     ((220, 659, 523, 659), (220, 880, 1047, 880)),
     ((175, 698, 659, 698), (175, 523, 587, 659)),
     ((196, 587, 494, 587), (196, 784, 659, 587)),
-    ((220, 440, 523, 659), (220, 784, 659, 523)),
+    ((220, 440, 523, 659), (220, 784, 587, 659)),
 ]
-MELODY = []
-for _bar in _MELODY_BARS:
-    for _half in _bar:
-        for _f in _half:
-            MELODY.append((_f, 150))
-            MELODY.append((0, 50))
-MELODY.append((0, 200))
+_MENU_BARS = [
+    ((262, 523, 659, 784), (262, 784, 659, 523)),
+    ((220, 440, 523, 659), (220, 659, 523, 440)),
+    ((175, 349, 440, 523), (175, 523, 440, 349)),
+    ((196, 392, 494, 587), (196, 587, 494, 392)),
+]
+_EDITOR_BARS = [
+    ((220, 440, 0, 523), (220, 0, 440, 0)),
+    ((175, 349, 0, 440), (175, 0, 349, 0)),
+    ((196, 392, 0, 494), (196, 0, 587, 0)),
+    ((220, 440, 523, 659), (220, 659, 523, 440)),
+]
+TRACKS = {
+    "game": _build_track(_GAME_BARS, 150, 50),
+    "menu": _build_track(_MENU_BARS, 220, 80),
+    "editor": _build_track(_EDITOR_BARS, 170, 110),
+}
 
 
 def build_notes(name, **kw):
@@ -411,8 +445,10 @@ class Speaker:
         self.hint = ""
         self.music_on = False
         self.fx = queue.Queue()
-        self._melody = list(MELODY)
-        self._mi = 0
+        self.track = "menu"
+        self.next_track = None
+        self._bi = 0
+        self._ei = 0
         self._last = {}
         if self.have_beep:
             try:
@@ -444,6 +480,10 @@ class Speaker:
         if self.music_on:
             self.sfx("select")
         return self.music_on
+
+    def set_track(self, name):
+        if name in TRACKS and name != self.next_track:
+            self.next_track = name
 
     def _bel(self):
         try:
@@ -484,8 +524,17 @@ class Speaker:
                 time.sleep(0.02)
 
     def _music_note(self):
-        f, ms = self._melody[self._mi % len(self._melody)]
-        self._mi += 1
+        if self.next_track is not None and self._ei == 0:
+            self.track = self.next_track
+            self.next_track = None
+            self._bi = 0
+        bars = TRACKS.get(self.track) or TRACKS["menu"]
+        bar = bars[self._bi % len(bars)]
+        f, ms = bar[self._ei]
+        self._ei += 1
+        if self._ei >= len(bar):
+            self._ei = 0
+            self._bi += 1
         if f > 0:
             self._run([(f, min(ms, 280), 0)])
         else:
@@ -697,6 +746,8 @@ def wipe():
 # ──────────────────────────────────────────────────────────────────────
 
 def screen_home(stats, nverbs):
+    if SND:
+        SND.set_track("menu")
     sel = 0
     sparks = Sparks()
     t0 = time.time()
@@ -876,17 +927,18 @@ def verb_round(verb, idx, total_n, score, streak, game_t0, hard=False):
             box(oy, ox + jc, ch, cw, bstyle, clip(COL_LABELS[i], cw - 4), tstyle=F(250))
             val = fills[i]
             vr = oy + ch // 2
+            vw = cw - 4
             if flying and flying["col"] == i and flying["p"] < 1.0:
-                put(vr, ox + jc + 2, F(245) + "·" * (cw - 4) + RST)
+                put(vr, ox + jc + 2, F(245) + "·" * vw + RST)
             elif val is None:
-                put(vr, ox + jc + 2, F(240) + "·" * (cw - 4) + RST)
+                put(vr, ox + jc + 2, F(240) + "·" * vw + RST)
             else:
                 vstyle = F(WHITE) + BOLD
                 if now < flash[i]:
                     vstyle = B(231) + F(236) + BOLD
-                put(vr, ox + jc + 2, vstyle + clip(val, cw - 4).center(cw - 4) + RST)
-            if i == 4 and len(verb) > 5 and verb[5] and fills[4] is not None:
-                put(vr + 2, ox + jc + 2, F(240) + clip(verb[5], cw - 4) + RST)
+                put(vr, ox + jc + 2, vstyle + marquee(val, vw, t) + RST)
+            if i == 4 and len(verb) > 5 and verb[5] and reveal == 4:
+                put(vr + 2, ox + jc + 2, F(240) + marquee(verb[5], vw, t) + RST)
 
         fw, fh = 16, 3
         fx = center_x(" " * fw)
@@ -1339,6 +1391,8 @@ def play_game(verbs, stats):
         flush()
         time.sleep(1.5)
         return
+    if SND:
+        SND.set_track("game")
     order = pick_order(verbs, VERBS_PER_GAME, stats)
     score = 0
     streak = 0
@@ -1388,6 +1442,8 @@ def play_game(verbs, stats):
 # ──────────────────────────────────────────────────────────────────────
 
 def screen_editor(verbs, stats):
+    if SND:
+        SND.set_track("editor")
     sel = 0
     off_f = 0.0
     saved_msg_until = 0.0
@@ -1509,6 +1565,8 @@ def confirm_delete(word):
 # ──────────────────────────────────────────────────────────────────────
 
 def screen_form(initial):
+    if SND:
+        SND.set_track("editor")
     values = list(initial) + [""] * (6 - len(initial))
     sel = 0
     sparks = Sparks()
@@ -1642,6 +1700,13 @@ def selftest():
                  "combo", "pop", "good", "filled"]:
         notes = build_notes(name, streak=3)
         assert notes and all(f > 0 and l > 0 for f, l, _ in notes), "effet " + name
+    for tname in ["game", "menu", "editor"]:
+        bars = TRACKS[tname]
+        assert bars and all(bar and all(f >= 0 and l > 0 for f, l in bar)
+                            for bar in bars), "piste " + tname
+    mq = marquee("unmotbeaucouptropLongpourlafenetre", 8, 0.0)
+    assert len(mq) == 8 and mq != marquee("unmotbeaucouptropLongpourlafenetre", 8, 1.0), "marquee"
+    assert marquee("court", 8, 5.0) == "court".center(8), "marquee court"
     save_verbs(verbs)
     assert load_verbs() == sorted(verbs, key=lambda v: v[0].lower()), "round-trip json"
     order = pick_order(verbs, 10)
