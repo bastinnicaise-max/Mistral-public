@@ -252,7 +252,17 @@ def box(r, c, h, w, style="", title=None, tstyle=None, fill=None):
 
 
 def hint_bar(r, text, style=""):
-    ctext(r, style + F(GREY) + text + RST)
+    now = time.time()
+    parts = re.split(r"(↑↓|←→|ENTRÉE|ÉCHAP|RETOUR|TAB|\b[ASMO]\b)", text)
+    c = max(0, (W - len(text)) // 2)
+    for p in parts:
+        if not p:
+            continue
+        if KEY_GLOW.get(p, 0) > now:
+            put(r, c, B(236) + F(226) + BOLD + p + RST)
+        else:
+            put(r, c, style + F(GREY) + p + RST)
+        c += len(p)
 
 
 def fmt_time(sec):
@@ -336,10 +346,27 @@ class Keys:
 def get_key(timeout=0.0):
     try:
         if timeout:
-            return KEYS.q.get(timeout=timeout)
-        return KEYS.q.get_nowait()
+            k = KEYS.q.get(timeout=timeout)
+        else:
+            k = KEYS.q.get_nowait()
     except queue.Empty:
         return None
+    _glow_key(k)
+    return k
+
+
+KEY_GLOW = {}
+GLOW_MS = 0.45
+
+
+def _glow_key(k):
+    tok = {"UP": "↑↓", "DOWN": "↑↓", "LEFT": "←→", "RIGHT": "←→",
+           "ENTER": "ENTRÉE", "ESC": "ÉCHAP", "TAB": "TAB",
+           "BS": "RETOUR"}.get(k)
+    if tok is None and isinstance(k, tuple) and k[0] == "CHAR":
+        tok = k[1].upper()
+    if tok:
+        KEY_GLOW[tok] = time.time() + GLOW_MS
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -750,6 +777,7 @@ def screen_home(stats, nverbs):
         SND.set_track("menu")
     sel = 0
     sparks = Sparks()
+    focus_t = 0.0
     t0 = time.time()
     last_auto = 0.0
     while True:
@@ -781,9 +809,19 @@ def screen_home(stats, nverbs):
             r = by + 2 + i * 2
             if i == sel:
                 arrow = "▸" if int(t * 4) % 2 else "›"
-                bgc = 236 if int(t * 6) % 2 else 237
+                age = time.time() - focus_t
+                if age < 0.12:
+                    bgc, fg = 231, F(236)
+                else:
+                    bgc, fg = (236 if int(t * 6) % 2 else 237), F(WHITE)
                 put(r, bx + 1, F(pulse) + "║" + RST)
-                put(r, bx + 2, B(bgc) + F(WHITE) + BOLD + " %s %-24s" % (arrow, clip(it, 24)) + RST)
+                put(r, bx + 2, B(bgc) + fg + BOLD + " %s %-24s" % (arrow, clip(it, 24)) + RST)
+                if 0 <= age < 0.5:
+                    uw = 28
+                    put(r + 1, bx + 2, F(240) + "╌" * uw + RST)
+                    j = int((age / 0.5) * uw)
+                    if 0 <= j < uw:
+                        put(r + 1, bx + 2 + j, F(226) + BOLD + "─" + RST)
             else:
                 put(r, bx + 2, F(250) + "   %-24s" % clip(it, 24) + RST)
 
@@ -805,9 +843,13 @@ def screen_home(stats, nverbs):
                 break
             if k == "UP":
                 sel = (sel - 1) % len(items)
+                focus_t = time.time()
+                sparks.burst(by + 2 + sel * 2, bx + 16, 12, 0.9, [CYAN, WHITE, GOLD])
                 sfx("move")
             elif k == "DOWN":
                 sel = (sel + 1) % len(items)
+                focus_t = time.time()
+                sparks.burst(by + 2 + sel * 2, bx + 16, 12, 0.9, [CYAN, WHITE, GOLD])
                 sfx("move")
             elif k == "ENTER":
                 sfx("select")
@@ -961,6 +1003,8 @@ def verb_round(verb, idx, total_n, score, streak, game_t0, hard=False):
             line = "> " + text + caret
             put(bar_top + 2, bar_x + 2 + jc, F(WHITE) + BOLD + clip(line, bar_w - 4) + RST)
             hint_bar(bar_top + 5, "ENTRÉE valider · RETOUR effacer · ÉCHAP annuler")
+        else:
+            hint_bar(H - 2, "←→ choisir · ENTRÉE remplir · TAB suivant · ÉCHAP quitter · M musique")
 
         if flying:
             flying["p"] += dt * 6.0
@@ -1448,6 +1492,7 @@ def screen_editor(verbs, stats):
     off_f = 0.0
     saved_msg_until = 0.0
     sparks = Sparks()
+    focus_t = 0.0
     t0 = time.time()
     while True:
         term_size()
@@ -1480,12 +1525,19 @@ def screen_editor(verbs, stats):
             fr = v[4] + (" · " + v[5] if len(v) > 5 and v[5] else "")
             rowtxt = " %-13s %s " % (clip(v[0], 13), clip(fr, 36))
             if i == sel:
-                bgc = 236 if int(t * 6) % 2 else 237
-                put(r, bx + 2, B(bgc) + F(WHITE) + BOLD + clip("▸" + rowtxt, 56) + RST)
+                age = time.time() - focus_t
+                if age < 0.12:
+                    bgc, fg = 231, F(236)
+                else:
+                    bgc, fg = (236 if int(t * 6) % 2 else 237), F(WHITE)
+                put(r, bx + 2, B(bgc) + fg + BOLD + clip("▸" + rowtxt, 56) + RST)
+                if 0 <= age < 0.5:
+                    put(r, bx, F(226) + BOLD + "»" + RST)
+                    put(r, bx + 61, F(226) + BOLD + "«" + RST)
             else:
                 put(r, bx + 2, F(250) + clip(" " + rowtxt, 56) + RST)
 
-        ctext(2 + rows + 5, "↑↓ naviguer (défilement animé) · M musique", F(GREY))
+        hint_bar(2 + rows + 5, "↑↓ naviguer (défilement animé) · M musique")
         if time.time() < saved_msg_until and int(t * 6) % 2:
             ctext(2 + rows + 6, "✔ ENREGISTRÉ !", F(GREEN) + BOLD)
         sparks.step(1 / 20)
@@ -1499,9 +1551,13 @@ def screen_editor(verbs, stats):
                 break
             if k == "UP" and sel > 0:
                 sel -= 1
+                focus_t = time.time()
+                sparks.burst(4 + (sel - off), bx + 20, 10, 0.9, [CYAN, WHITE])
                 sfx("nav")
             elif k == "DOWN" and sel < n - 1:
                 sel += 1
+                focus_t = time.time()
+                sparks.burst(4 + (sel - off), bx + 20, 10, 0.9, [CYAN, WHITE])
                 sfx("nav")
             elif k == "ENTER" and n:
                 sfx("select")
