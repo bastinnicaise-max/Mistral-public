@@ -34,6 +34,10 @@ est nécessaire pour entendre les bips.
 | `ÉCHAP` | annuler / retour |
 | `M` | musique on/off |
 
+Les touches de ces barres d'aide **s'allument** brièvement quand tu les
+enfonce, et changer de sélection dans les menus déclenche une petite
+animation de focus (flash + éclats + balayage).
+
 ## Règles
 
 - 10 verbes par partie, 5 colonnes : INFINITIEF, VERLEDEN IK, VERLEDEN WIJ,
