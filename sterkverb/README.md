@@ -48,9 +48,16 @@ est nécessaire pour entendre les bips.
 
 - Dans l'éditeur, sépare les réponses acceptées par des virgules :
   `geslagen, geslagen` — toute variante est acceptée (`/` marche aussi).
-- Le champ `NOTE (fac.)` ajoute une description courte affichée sous le
-  français, en jeu et en correction : pratique pour distinguer
-  `kunnen` (capacité) de `mogen` (permission).
+- Le champ `NOTE (fac.)` ajoute une description courte qui n'apparaît que
+  quand le français est la case révélée (pour distinguer `kunnen` capacité
+  de `mogen` permission) et au comptage des scores.
+- Un mot (ou une note) trop long pour la case défile au lieu d'être coupé.
+
+## Musique
+
+Trois pistes au PC-speaker : calme sur l'accueil, concentrée dans l'éditeur,
+énergique en jeu. Le changement de piste se fait à la frontière d'une mesure :
+la boucle ne se coupe jamais en plein phrase.
 
 ## Grades
 
