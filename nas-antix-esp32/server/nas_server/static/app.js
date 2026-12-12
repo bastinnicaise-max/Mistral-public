@@ -549,8 +549,11 @@ async function loadTasks() {
     const active = ["pending", "running", "paused"].includes(t.status);
     const pct = t.status === "running" ? `<div class="progressline"><div style="width:${t.progress}%"></div></div> ${t.progress.toFixed(0)}%`
       : (t.status === "done" ? "100%" : "—");
+    // place 1 en attente = prochaine a demarrer (file vide) : on n'affiche
+    // pas "en cours" si la tache ne l'est pas encore
     const pos = t.out_of_queue ? "🚫 hors file" :
-      (t.position ? (t.position === 1 ? "▶️ en cours" : `${t.position}ᵉ`) : "—");
+      (t.status === "running") ? "▶️ en cours" :
+      (t.position ? (t.position === 1 ? "1ᵉʳ (prochain)" : `${t.position}ᵉ`) : "—");
     const blocked = t.blocked && t.status === "pending";
     const eta = blocked ? "—" : (t.status === "running" || t.status === "pending") ? fmtEta(t.eta_seconds) : "—";
     const wall = blocked ? "—" :
@@ -558,9 +561,11 @@ async function loadTasks() {
       (t.status === "running" && t.eta_wall_ts) ? "≈ " + new Date(t.eta_wall_ts * 1000).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) : "—";
     const kindLabel = { download: "⬇️ téléchargement", zip: "🗜️ zip", document: "📄 document",
       convert: "🔄 conversion", compress: "🗜️ compression", cut: "✂️ découpe",
-      update: "⬆️ mise à jour" }[t.kind] || t.kind;
+      update: "⬆️ mise à jour", sysupdate: "🚀 mise à jour système" }[t.kind] || t.kind;
     const name = t.kind === "download" ? (t.params?.url || t.src) :
-      t.kind === "update" ? (t.params?.module || "yt-dlp") : t.src.split("/").pop();
+      t.kind === "update" ? (t.params?.module || "yt-dlp") :
+      t.kind === "sysupdate" ? (t.params?.name || t.params?.url || "depuis GitHub") :
+      (t.src || "").split("/").pop();
     tr.innerHTML = `<td>${t.id}</td><td title="${t.src}">${name}</td>
       <td>${kindLabel}</td>
       <td><span class="st st-${t.status}">${stLabel(t.status)}</span></td>
