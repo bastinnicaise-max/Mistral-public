@@ -145,6 +145,21 @@ La tâche prioritaire `kind="sysupdate"` (priority 99) est **prioritaire sur
 tout** : dès qu'une est en file, aucune nouvelle tâche (téléchargement,
 encodage…) ne démarre, et elle part dès que les tâches **en cours** sont
 terminées (le reboot ne doit en tuer aucune) — même hors fenêtre horaire.
+Deux sysupdate ne peuvent jamais tourner en parallèle, et pendant l'attente
+la tâche affiche « Prioritaire : démarrage dès la fin des tâches en
+cours… ».
+
+### Affichage de la file (positions)
+
+`queue_view()` calcule les positions par couloir (téléchargement / encodage)
+dans le même ordre que le dispatch réel (`priority DESC, id`) : la place 1
+est celle d'une tâche **en cours** du couloir ; sans tâche en cours dans le
+couloir, la première tâche en attente est **1ʳᵉ** (l'ancien calcul
+« compteur + 1 » affichait « 2ᵉ » pour la seule tâche de la file). L'ETA
+d'une mise à jour système en attente = fin de la tâche en cours la plus
+longue (+ ~6 min d'installation/redémarrage pour les tâches qui la suivent).
+La page tâches affiche « 1ᵉʳ (prochain) » pour une place 1 en attente, et
+« ▶️ en cours » seulement pour une tâche réellement en cours.
 Déroulé, dans cet ordre :
 télécharge si besoin → dézippe dans tmp → **supprime le zip** → vérifie la
 structure (server/nas_server, scripts/install_antix.sh, esp32/) et compile le

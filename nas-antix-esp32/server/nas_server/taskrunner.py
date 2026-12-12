@@ -331,8 +331,11 @@ def target_extension(task):
 
 def pause_all():
     for t in db.q("SELECT * FROM tasks WHERE status='running'"):
-        if t["kind"] == "update":
-            continue  # la mise à jour des modules est prioritaire, on ne la suspend pas
+        if t["kind"] in ("update", "sysupdate"):
+            # les mises a jour (modules / zip) sont prioritaires : on ne les
+            # suspend pas (une sysupdate en cours a pid=-1 : la remettre
+            # « pending » la ferait repartir de zero en boucle hors fenetre)
+            continue
         if not t["pid"] or t["pid"] <= 1:
             db.ex("UPDATE tasks SET status='pending', pid=0 WHERE id=?", (t["id"],))
             continue
@@ -538,6 +541,11 @@ def queue_view(user_id=None):
     dl_pos = 0
     enc_pos = 0
     out = []
+    # Positions : la place 1 est celle d'une tache EN COURS du couloir. Sans
+    # tache en cours dans le couloir, la premiere tache en attente est 1re —
+    # l'ancien calcul (compteur + 1) affichait « 2e » pour la SEULE tache de
+    # la file des qu'aucune tache ne tournait (cas d'une mise a jour
+    # prioritaire toute seule : elle se voyait « deuxieme » a tort).
     for t in rows:
         p = t["params"] if isinstance(t["params"], dict) else json.loads(t["params"])
         is_dl = t["kind"] == "download"
@@ -552,8 +560,10 @@ def queue_view(user_id=None):
             pos = 1
             if is_dl:
                 own = _dl_remaining_seconds(t, now)
+                dl_pos = 1            # la place 1 du couloir est occupee
                 dl_clock = own or 0.0
             else:
+                enc_pos = 1
                 dur = (p.get("duration_ms") or 0) / 1000.0
                 done = (t["progress"] or 0) / 100.0 * dur
                 remaining = max(0.0, dur - done)
@@ -562,11 +572,19 @@ def queue_view(user_id=None):
         else:
             if is_dl:
                 dl_pos += 1
-                pos = dl_pos + 1
+                pos = dl_pos
                 own = None  # durée inconnue avant le début du téléchargement
+            elif t["kind"] == "sysupdate":
+                # mise a jour prioritaire : elle demarrera des que PLUS RIEN ne
+                # tourne (les deux couloirs), puis installation + reboot
+                # (~6 min). ETA = fin de la tache en cours la plus longue.
+                enc_pos += 1
+                pos = enc_pos
+                own = max(dl_clock, enc_clock)
+                enc_clock = own + 360.0
             else:
                 enc_pos += 1
-                pos = enc_pos + 1
+                pos = enc_pos
                 dur = (p.get("duration_ms") or 0) / 1000.0
                 own = enc_clock + dur / max(speed, 0.1)
                 enc_clock = own
@@ -665,9 +683,16 @@ def _worker_tick():
     prio_up = db.q1("SELECT * FROM tasks WHERE kind='sysupdate' AND status='pending' "
                     "ORDER BY priority DESC, id LIMIT 1")
     if prio_up:
+        if st2:
+            # une autre mise a jour est deja en cours (phase installation) :
+            # on n'en demarre PAS une deuxieme en parallele
+            return
         running = db.q1("SELECT COUNT(*) AS n FROM tasks WHERE status='running' "
                         "AND kind != 'sysupdate'")["n"]
         if running:
+            wait_msg = "Prioritaire : démarrage dès la fin des tâches en cours…"
+            if prio_up["message"] != wait_msg:
+                db.ex("UPDATE tasks SET message=? WHERE id=?", (wait_msg, prio_up["id"]))
             return
         _start_sysupdate(prio_up)
         return
