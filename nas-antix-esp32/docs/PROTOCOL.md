@@ -243,6 +243,19 @@ Le navigateur sonde `GET /api/hb` (heartbeat adaptatif : 3 s en temps normal,
 - sur la page ESP32 : « Mise à jour » ou « Maintenance en cours » pendant une
   opération, sinon « ⚫ Le PC est éteint » avec le bouton d'allumage normal
   (jamais de redirection automatique vers le PC quand il est éteint) ;
+- **boucle de redirection supprimée** : pendant une extinction, le serveur du
+  PC répond encore quelques secondes au ping de l'ESP32 — la page le
+  considérait « allumé » et renvoyait les gens vers lui, qui repartaient vers
+  l'ESP32, etc. Désormais le ping transporte `"poweroff":true` (annonce
+  fraîche) et la page ESP32 **ne redirige JAMAIS** tant que c'est actif :
+  elle affiche « 🔵 Le PC s'éteint… veuillez patienter » et se met à jour
+  toute seule (sonde 2 s). `/api/boot` refuse aussi l'allumage dans cet état
+  (503 `error: "poweroff"`) : un appui relais maintenant ÉTEINDRAIT le PC ;
+- **annonce annulée si l'extinction échoue** : `_do_poweroff` essaie une
+  cascade de chemins complets (même cause que le reboot manquant) ; si tout
+  est refusé (sudoers), `poweroff_sent` est remis à zéro, l'échec est notifié
+  aux admins — plus de page ESP32 bloquée 10 min sur « s'éteint » pendant
+  que le PC tourne toujours ;
 - **cool-down après extinction** : quand l'ESP32 détecte que le PC vient de
   s'éteindre (il répondait, il ne répond plus), l'allumage est bloqué 60 s
   tout au plus (`/api/boot` → 503 `error: "cooldown"`) et la page affiche

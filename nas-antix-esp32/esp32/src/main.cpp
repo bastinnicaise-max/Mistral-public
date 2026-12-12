@@ -66,6 +66,7 @@ uint32_t lastMdnsTry = 0;
 int lastPcHttp = 0;   // code HTTP du dernier contact avec le PC (0 = injoignable)
 bool otaAuthed = false;   // jeton validé au début d'un transfert OTA
 bool maintenance = false; // mode maintenance (posé par le NAS) : pas d'allumage
+bool pcPoweroff = false;  // le PC annonce une extinction en cours (fraîcheur = dernier ping)
 bool updating = false;      // mise à jour logicielle en cours (posé par le NAS)
 uint32_t updatingUntil = 0; // garde-fou : l'état retombe tout seul (30 min)
 // persistance NVS de l'état « Mise à jour » : si la carte redémarre pendant
@@ -198,6 +199,7 @@ bool checkPc() {
   bool up = false;
   int code = http.GET();
   lastPcHttp = code;
+  pcPoweroff = false;   // fraîcheur : l'annonce ne vaut que pour CE ping
   if (code == 200) {
     String body = http.getString();
     up = body.indexOf("\"ok\":true") >= 0 || body.indexOf("\"ok\": true") >= 0;
@@ -207,8 +209,10 @@ bool checkPc() {
       i = body.indexOf("\"tasks_waiting\":");
       if (i > 0) pcTasksWaiting = body.substring(i + 16).toInt();
       // veille anti-crash : extinction volontaire annoncée + fenêtre de travail
-      if (body.indexOf("\"poweroff\":true") >= 0)
+      if (body.indexOf("\"poweroff\":true") >= 0) {
         voluntaryUntil = millis() + 600000UL;
+        pcPoweroff = true;   // le serveur va s'éteindre (ou redémarrer)
+      }
       i = body.indexOf("\"win_start\":");
       if (i > 0) winStart = body.substring(i + 12).toInt();
       i = body.indexOf("\"win_end\":");
@@ -598,6 +602,10 @@ const PCURL="%PCURL%";
 async function poll(){
   const r=await fetch("/api/status"); const d=await r.json(); st=d.pc;
   const s=document.getElementById("state");
+  // extinction annoncée par le serveur : JAMAIS de redirection vers le PC —
+  // il répond encore quelques secondes pendant qu'il s'éteint, renvoyer les
+  // gens vers lui faisait une boucle (PC « s'éteint » -> ESP32 -> PC -> …)
+  if(d.poweroff) st="shutting";
   // PC déjà allumé : redirection immédiate vers le NAS, sans question
   // (#stay dans l'URL pour garder la page de contrôle ouverte)
   if(st=="on" && !redirected && location.hash!=="#stay" && PCURL && !PCURL.startsWith("http://192.168.1.60")){
@@ -609,7 +617,11 @@ async function poll(){
   ca.classList.add("hidden");
   boot.disabled=false; boot.textContent="⚡ Allumer le PC (~1 min)";
   document.getElementById("wake").textContent = d.wake_enabled ? ("tous les jours à "+d.wake_hour+"h"+String(d.wake_min).padStart(2,"0")) : "désactivé";
-  if(st=="on"){ s.textContent="🟢 Le PC est allumé"; s.style.color="#3ecf7a";
+  if(st=="shutting"){
+    s.textContent="🔵 Le PC s'éteint… veuillez patienter"; s.style.color="#ffb020";
+    document.getElementById("tasks").textContent="Le NAS est en train de s'éteindre ou de redémarrer. Cette page se met à jour toute seule : le bouton réapparaîtra dès que le PC sera éteint.";
+    if(!timer) timer=setInterval(poll,2000); }
+  else if(st=="on"){ s.textContent="🟢 Le PC est allumé"; s.style.color="#3ecf7a";
     go.classList.remove("hidden");
     document.getElementById("tasks").textContent = d.tasks_running+" tâche(s) en cours, "+d.tasks_waiting+" en attente";
     if(timer){clearInterval(timer); timer=null;} }
@@ -728,6 +740,7 @@ void handleStatus() {
                 "\"wake_enabled\":" + (wakeEnabled ? "true" : "false") + "," +
                 "\"maintenance\":" + (maintenance ? "true" : "false") + "," +
                 "\"updating\":" + (updating ? "true" : "false") + "," +
+                "\"poweroff\":" + (pcPoweroff ? "true" : "false") + "," +
                 "\"cooldown_s\":" + (int)coolS + "," +
                 "\"wake_hour\":" + wakeHour + ",\"wake_min\":" + wakeMin + "}";
   server.send(200, "application/json", json);
@@ -746,6 +759,12 @@ void registerRoutes() {
       server.send(503, "application/json",
                   String("{\"ok\":false,\"error\":\"") +
                   (updating ? "updating" : "maintenance") + "\"}");
+      return;
+    }
+    if (pcPoweroff) {
+      // extinction annoncée par le serveur : appuyer maintenant (PC encore
+      // alimenté) ÉTEINDRAIT le PC — refus
+      server.send(503, "application/json", "{\"ok\":false,\"error\":\"poweroff\"}");
       return;
     }
     if (millis() < downCooldownUntil) {
