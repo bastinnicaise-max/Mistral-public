@@ -1,0 +1,18 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          nas-manual-off
+# Required-Stop:
+# Default-Stop:      0 6
+# Short-Description: NAS : annonce l'extinction manuelle du PC a l'ESP32
+# Description:       Evite le rallumage par la veille anti-crash de l'ESP32
+#                    apres une extinction ou un reboot MANUELS (bouton,
+#                    interface graphique, sudo poweroff/reboot). Tourne avant
+#                    sendsigs et l'arret du reseau : le serveur web est encore
+#                    vivant, la carte est prevenue de ne pas rallumer le PC.
+### END INIT INFO
+
+[ -x /opt/nas-server/manual-off.py ] || exit 0
+
+/opt/nas-server/manual-off.py >/dev/null 2>&1 &
+
+exit 0

@@ -1,5 +1,6 @@
 import os
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -22,14 +23,38 @@ def maintenance_enabled():
     return app_settings.get("maintenance") == "1"
 
 
+_maint_reaffirm_ev = None   # arrêt du thread de ré-affirmation maintenance
+
+
+def _maintenance_reaffirm_loop(stop_ev):
+    """Ré-affirme le mode maintenance toutes les 30 s tant qu'il est actif :
+    l'état ESP32 est en RAM — si la carte redémarre, elle perdrait la
+    maintenance et la veille anti-crash pourrait rallumer le PC."""
+    while not stop_ev.is_set() and maintenance_enabled():
+        _esp_request("/api/maintenance", {"enabled": True}, timeout=6)
+        for _ in range(60):
+            if stop_ev.is_set() or not maintenance_enabled():
+                return
+            time.sleep(0.5)
+
+
 def set_maintenance(on, push=True):
     """Mode maintenance : posé par l'admin, ou AVANT un test complet / une
     mise à jour (redémarrage). Poussé à l'ESP32 : sa page affiche alors
-    « Maintenance en cours » et refuse d'allumer le PC."""
+    « Maintenance en cours » et refuse d'allumer le PC. Pendant toute la
+    maintenance, un thread ré-affirme l'état à l'ESP32 (survit au reboot de
+    la carte) et le serveur s'interdit toute extinction automatique."""
+    global _maint_reaffirm_ev
     app_settings.set("maintenance", "1" if on else "0")
     ok = True
     if push:
         ok = _esp_request("/api/maintenance", {"enabled": bool(on)}, timeout=6)
+    if on:
+        _maint_reaffirm_ev = threading.Event()
+        threading.Thread(target=_maintenance_reaffirm_loop,
+                         args=(_maint_reaffirm_ev,), daemon=True).start()
+    elif _maint_reaffirm_ev is not None:
+        _maint_reaffirm_ev.set()
     db.log_activity(None, "maintenance", "%s (push ESP32 : %s)"
                     % ("ON" if on else "OFF", "ok" if ok else "échec"))
     return ok
@@ -322,6 +347,12 @@ def _tick():
             if pending > 0 or paused > 0:
                 schedule_wake(w_start, 0)
             _do_poweroff("arret gracieux demande (ESP32/admin)")
+        return
+
+    # maintenance (admin, test, mise à jour) : AUCUNE extinction automatique
+    # — l'admin garde la main (avant, l'inactivité de 30 min éteignait le PC
+    # en pleine maintenance, et la veille anti-crash le rallumait ensuite !)
+    if app_settings.get("maintenance") == "1" or app_settings.get("esp_update") == "1":
         return
 
     outside = hour >= w_end or hour < w_start

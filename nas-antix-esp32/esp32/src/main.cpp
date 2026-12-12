@@ -379,6 +379,8 @@ void tickWatchdog(bool up, uint32_t now) {
 // ---------------- réveil programmé ----------------
 
 void tickWakeSchedule() {
+  // maintenance/mise a jour : AUCUN allumage automatique (l'admin garde la main)
+  if (maintenance || updating || bootDelayArmed) return;
   if (!wakeEnabled || millis() - lastWakeCheck < 30000UL) return;
   lastWakeCheck = millis();
   time_t now = time(nullptr);
@@ -826,9 +828,24 @@ void registerRoutes() {
   server.on("/api/force_off", HTTP_POST, []() {
     if (!checkAdminPass()) { server.send(403, "application/json", "{\"ok\":false}"); return; }
     server.send(200, "application/json", "{\"ok\":true}");
+    // extinction VOLONTAIRE (admin, PC bloqué) : sans ça, la veille anti-crash
+    // rallumait le PC 90 s après l'arrêt forcé !
+    voluntaryUntil = millis() + 600000UL;
+    wdVoluntary = true;
     delay(300);
     pressPower(HOLD_MS);
     pcState = PC_OFF;
+  });
+  // extinction/redémarrage MANUEL du PC (bouton, interface graphique, sudo
+  // poweroff/reboot) : annoncé par le hook d'arrêt du serveur (/etc/rc0.d),
+  // pendant que le réseau est encore debout. Sans ça, la veille anti-crash
+  // considérait chaque extinction manuelle comme un crash et rallumait le PC.
+  server.on("/api/manual_off", HTTP_POST, []() {
+    if (!checkEspToken()) { server.send(403, "application/json", "{\"ok\":false}"); return; }
+    voluntaryUntil = millis() + 600000UL;
+    wdVoluntary = true;
+    Serial.println("[watchdog] extinction MANUELLE announcee par le PC : pas de rallumage");
+    server.send(200, "application/json", "{\"ok\":true}");
   });
   server.on("/api/ping", HTTP_GET, []() {
     if (!checkEspToken()) { server.send(403, "application/json", "{\"ok\":false}"); return; }
