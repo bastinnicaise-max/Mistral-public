@@ -68,6 +68,10 @@ bool otaAuthed = false;   // jeton validé au début d'un transfert OTA
 bool maintenance = false; // mode maintenance (posé par le NAS) : pas d'allumage
 bool updating = false;      // mise à jour logicielle en cours (posé par le NAS)
 uint32_t updatingUntil = 0; // garde-fou : l'état retombe tout seul (30 min)
+// persistance NVS de l'état « Mise à jour » : si la carte redémarre pendant
+// l'installation (coupure, reset), l'état est restauré au boot (epoch Unix,
+// expire tout seul après 30 min — une installation dure ~2-5 min)
+uint32_t updUntilEpoch = 0;
 // cool-down après une extinction détectée (60 s max) : on ne laisse pas des
 // utilisateurs impatients rallumer le PC pendant qu'il finit de s'éteindre
 bool pcWasUp = false;
@@ -122,6 +126,11 @@ void loadConfig() {
     char k[8];
     snprintf(k, sizeof(k), "bt%d", i);
     bootSamples[i] = prefs.getInt(k, 0);
+  }
+  updUntilEpoch = prefs.getUInt("updUntil", 0);
+  if (updUntilEpoch) {
+    Serial.printf("[config] état « Mise à jour » restauré depuis la NVS (expire à %u)\n",
+                  (unsigned)updUntilEpoch);
   }
   prefs.end();
   Serial.printf("[config] ssid='%s' espip='%s' admin pass=%d caractères\n",
@@ -768,6 +777,15 @@ void registerRoutes() {
     // garde-fou : si le serveur plante avant de retirer l'état, il retombe
     // tout seul au bout de 30 min (une installation dure ~2-5 min)
     updatingUntil = updating ? millis() + 30UL * 60UL * 1000UL : 0;
+    // persistance : l'état survit au redémarrage de la carte (NVS, epoch
+    // Unix, 30 min max). Si l'horloge NTP n'est pas encore à l'heure, on
+    // garde la RAM seule (mieux que rien).
+    uint32_t tn = (uint32_t)time(nullptr);
+    if (prefs.begin("nas", false)) {
+      updUntilEpoch = (updating && tn > 1700000000U) ? tn + 30UL * 60UL : 0;
+      prefs.putUInt("updUntil", updUntilEpoch);
+      prefs.end();
+    }
     Serial.printf("[update] %s\n", updating ? "ON" : "OFF");
     server.send(200, "application/json", "{\"ok\":true}");
   });
@@ -957,7 +975,28 @@ void loop() {
   // garde-fou état « Mise à jour » : retombe tout seul après le délai
   if (updating && updatingUntil && now >= updatingUntil) {
     updating = false;
+    updatingUntil = 0;
+    if (updUntilEpoch) {
+      updUntilEpoch = 0;
+      if (prefs.begin("nas", false)) { prefs.putUInt("updUntil", 0); prefs.end(); }
+    }
     Serial.println("[update] OFF (timeout garde-fou)");
+  }
+  // restauration depuis la NVS : la carte a redémarré pendant l'installation,
+  // on ré-arme l'état « Mise à jour » (epoch Unix valide et non expiré). Si
+  // l'horloge NTP n'est pas encore synchronisée on ne touche à rien : la
+  // restauration se fera à un tour suivant de loop().
+  uint32_t tnow = (uint32_t)time(nullptr);
+  if (!updating && updUntilEpoch) {
+    if (tnow > 1700000000U && tnow < updUntilEpoch) {
+      updating = true;
+      updatingUntil = millis() + 30UL * 60UL * 1000UL;
+      Serial.println("[update] ON (restauré depuis la NVS après redémarrage)");
+    } else if (tnow > 1700000000U) {
+      updUntilEpoch = 0;
+      if (prefs.begin("nas", false)) { prefs.putUInt("updUntil", 0); prefs.end(); }
+      Serial.println("[update] état NVS expiré, nettoyé");
+    }
   }
 
   if (portalMode) {

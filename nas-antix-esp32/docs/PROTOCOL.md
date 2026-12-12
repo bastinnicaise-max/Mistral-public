@@ -191,6 +191,25 @@ serveur pousse cet état via `powerctl.set_update_mode()` ; avec un vieux
 firmware (pas de `/api/update`), il retombe automatiquement sur la
 maintenance.
 
+Double fiabilisation (l'état survit à tout pendant l'installation) :
+- **persistance NVS côté carte** : `POST /api/update {"on": true}` écrit
+  aussi `updUntil` (epoch Unix + 30 min) dans la NVS. Si la carte redémarre
+  (coupure, reset) pendant l'installation, l'état est restauré au boot
+  (dès que le NTP est à l'heure) et `/api/boot` reste bloqué ; il expire
+  tout seul après 30 min et la NVS est nettoyée. Si l'horloge n'est pas
+  encore à l'heure, l'état reste en RAM seule (mieux que rien) ;
+- **ré-affirmation côté serveur** : pendant toute l'installation, un thread
+  re-pousse `/api/update {"on": true}` et `/api/maintenance {"enabled":
+  true}` toutes les 30 s tant que l'état est actif. Une carte revenue tard
+  (redémarrée, WiFi coupé un instant) est donc ré-armée au lieu de rester
+  en « PC éteint ». Le thread s'arrête dès la fin de la mise à jour
+  (sommeil découpé : aucun push traînant ne remet la maintenance après
+  coup) et meurt avec le processus au redémarrage.
+
+Si le zip ne contient pas de `firmware.bin` (OTA sautée), les cartes en
+ancien firmware affichent le fallback « Maintenance en cours » — elles
+recevront le nouveau firmware à la prochaine mise à jour zip.
+
 ## Redirection des navigateurs à l'extinction
 
 Le navigateur sonde `GET /api/hb` (heartbeat adaptatif : 3 s en temps normal,

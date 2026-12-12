@@ -1400,6 +1400,41 @@ def _try_flash_esp32(stage):
            "le WiFi)"
 
 
+# --- mise à jour : ré-affirmation de l'état ESP32 -------------------------
+
+_reaffirm_ev = None   # Event d'arrêt du thread de ré-affirmation courant
+
+
+def _esp_reaffirm_stop():
+    """Arrête le thread de ré-affirmation (fin de mise à jour, échec, annulation)."""
+    global _reaffirm_ev
+    if _reaffirm_ev is not None:
+        _reaffirm_ev.set()
+
+
+def _esp_reaffirm_loop(stop_ev):
+    """Ré-affirme l'état « Mise à jour » sur l'ESP32 toutes les 30 s pendant
+    TOUTE l'installation : un seul push au début ne suffit pas — si la carte
+    redémarre ou ne revient que plus tard, elle serait restée en « PC éteint »
+    et les utilisateurs auraient pu rallumer le PC en pleine mise à jour.
+    Le push /api/update est persisté en NVS côté carte, celui de maintenance
+    couvre les vieux firmwares sans /api/update. Le thread s'arrête tout seul
+    dès que l'état bascule (set_update_mode(False)) ou via stop_ev, et meurt
+    avec le processus au redémarrage de l'ordinateur."""
+    from . import powerctl
+    while not stop_ev.is_set() and powerctl.update_mode_enabled():
+        powerctl._esp_request("/api/update", {"on": True}, timeout=6)
+        if stop_ev.is_set() or not powerctl.update_mode_enabled():
+            return
+        powerctl._esp_request("/api/maintenance", {"enabled": True}, timeout=6)
+        # sommeil découpé : on s'arrête dès la fin de la mise à jour, sans
+        # laisser traîner un push qui remettrait la maintenance après coup
+        for _ in range(60):
+            if stop_ev.is_set() or not powerctl.update_mode_enabled():
+                return
+            time.sleep(0.5)
+
+
 def _start_sysupdate(task):
     """Tâche prioritaire : télécharge (ou récupère le zip téléversé), dézippe,
     SUPPRIME le zip, vérifie le code, puis lance l'installation en root via
@@ -1470,6 +1505,10 @@ def _start_sysupdate(task):
     powerctl.set_update_mode(True)
     powerctl.set_maintenance(True)
     app_settings.set("poweroff_sent", str(time.time()))
+    # ré-affirmation périodique de l'état ESP32 pendant toute l'installation
+    global _reaffirm_ev
+    _reaffirm_ev = threading.Event()
+    threading.Thread(target=_esp_reaffirm_loop, args=(_reaffirm_ev,), daemon=True).start()
     p2 = dict(p)
     p2["_phase"] = "restart"
     p2["_ota_note"] = ota_note
@@ -1483,6 +1522,7 @@ def _start_sysupdate(task):
     except FileNotFoundError:
         # pas de sudo (environnement de test / installation manuelle) : on conclut ici
         shutil.rmtree(stage, ignore_errors=True)
+        _esp_reaffirm_stop()
         powerctl.set_update_mode(False)
         powerctl.set_maintenance(False)
         db.ex("UPDATE tasks SET status='done', progress=100, finished=?, message=? "
@@ -1493,6 +1533,7 @@ def _start_sysupdate(task):
     if r.returncode != 0:
         tail = (r.stderr or r.stdout or b"").decode("utf-8", "replace")[-250:]
         shutil.rmtree(stage, ignore_errors=True)
+        _esp_reaffirm_stop()
         powerctl.set_update_mode(False)
         powerctl.set_maintenance(False)
         fail("installation \u00e9chou\u00e9e : %s" % (tail.strip() or "code %d" % r.returncode))
@@ -1544,6 +1585,7 @@ def _finish_sysupdate(task):
                  "redemarrez le PC manuellement pour activer la nouvelle version")
     stage = _stage_dir(task["id"])
     shutil.rmtree(stage, ignore_errors=True)
+    _esp_reaffirm_stop()
     powerctl.set_update_mode(False)
     powerctl.set_maintenance(False)
     db.ex("UPDATE tasks SET status='done', progress=100, finished=?, message=? "
