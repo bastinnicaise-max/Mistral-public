@@ -240,10 +240,36 @@ def _do_poweroff(reason):
     if last > 0 and now - last < 120:
         return   # extinction deja lancee il y a moins de 2 min : on ne relance pas
     db.log_activity(None, "poweroff", reason)
-    try:
-        subprocess.Popen([SUDO, POWEROFF_CMD])
-    except FileNotFoundError:
-        os.system("sudo %s" % POWEROFF_CMD)
+    # cascade de chemins complets (meme cause que le reboot manquant des mises
+    # a jour : sudoers n'autorise que des chemins complets). Si TOUT echoue,
+    # on ANNULE l'annonce : sinon l'ESP32 affiche « s'eteint » et les
+    # navigateurs sont renvoyes vers lui pendant que le PC tourne encore.
+    ok = False
+    for cmd in ([SUDO, "-n", "/sbin/poweroff"],
+                [SUDO, "-n", "/usr/sbin/poweroff"],
+                [SUDO, "-n", "poweroff"],
+                [SUDO, "-n", "/sbin/shutdown", "-h", "now"],
+                [SUDO, "-n", "shutdown", "-h", "now"]):
+        try:
+            r = subprocess.run(cmd, capture_output=True, timeout=15)
+            if r.returncode == 0:
+                ok = True
+                break
+        except subprocess.TimeoutExpired:
+            # le PC s'eteint : notre processus meurt avec la machine
+            ok = True
+            break
+        except (FileNotFoundError, OSError):
+            continue
+    if not ok:
+        app_settings.set("poweroff_sent", "0")
+        db.log_activity(None, "poweroff",
+                        "ECHEC de l'extinction (sudoers ?) : annonce annulee")
+        for a in db.q("SELECT id FROM users WHERE is_admin=1"):
+            db.notify(a["id"],
+                      "Extinction impossible : la commande a été refusée "
+                      "(vérifiez le fichier sudoers de l'utilisateur nas). "
+                      "L'annonce d'extinction a été annulée.", kind="error")
 
 
 def shutdown_for_night(reason="fin de fenetre de travail"):
