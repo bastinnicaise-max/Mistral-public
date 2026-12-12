@@ -81,17 +81,26 @@ def set_update_mode(on, push=True):
 
 
 def esp_url_clients():
-    """URL ESP32 à donner aux navigateurs : IP résolue de préférence, car
-    tous les clients ne savent pas résoudre le mDNS « .local » (Android,
-    Windows sans Bonjour) — sinon la redirection d'extinction atterrit sur
-    « impossible de se connecter ». La dernière IP connue est gardée en
-    réserve si la résolution échoue un instant."""
+    """URL ESP32 à donner aux navigateurs : IP impérativement, car tous les
+    clients ne savent pas résoudre le mDNS « .local » (Android, Windows sans
+    Bonjour). Priorité à l'IP source des pings de la carte (fraîche, < 15 min,
+    enregistrée par /esp32/ping) : elle arrive toutes les 5 s et ne dépend
+    d'aucune résolution (nss-mdns/avahi peuvent être absents du serveur).
+    Sinon une URL déjà en IP, sinon la résolution serveur, sinon la dernière
+    IP connue, sinon le nom mDNS en dernier recours."""
+    ip_url = app_settings.get("esp_ip_resolved") or ""
+    ts = float(app_settings.get("esp_ip_ts", 0) or 0)
+    if ip_url and time.time() - ts < 900:
+        return ip_url
     base = esp32_url() or MDNS_DEFAULT
+    if ".local" not in base:
+        return base
     resolved = _resolve_esp(base)
-    if resolved and resolved != base:
+    if resolved != base:
         app_settings.set("esp_ip_resolved", resolved)
+        app_settings.set("esp_ip_ts", int(time.time()))
         return resolved
-    return app_settings.get("esp_ip_resolved") or base
+    return ip_url or base
 
 
 def esp32_token():

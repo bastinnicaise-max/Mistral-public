@@ -49,11 +49,30 @@ def register():
     return jsonify({"ok": True, "esp32_url": url})
 
 
+def _note_esp_ip():
+    """L'ESP32 ping toutes les 5 s : son IP source est la source de vérité la
+    plus fiable pour REDIRIGER les navigateurs. Les téléphones ne savent pas
+    résoudre le mDNS « .local », et la résolution côté serveur (nss-mdns/
+    avahi) peut échouer — on renvoyait alors nas-power.local aux clients."""
+    ip = (request.remote_addr or "").strip()
+    parts = ip.split(".")
+    if len(parts) != 4 or not all(p.isdigit() and 0 <= int(p) <= 255 for p in parts):
+        return
+    if not (ip.startswith("192.168.") or ip.startswith("10.")
+            or ip.startswith("172.") or ip == "127.0.0.1"):
+        return
+    url = "http://%s" % ip
+    if app_settings.get("esp_ip_resolved") != url:
+        app_settings.set("esp_ip_resolved", url)
+    app_settings.set("esp_ip_ts", int(time.time()))
+
+
 @bp.route("/ping")
 def ping():
     """Poll endpoint for the ESP32 (every 5 s). Does NOT count as user activity."""
     if not _check_token():
         return jsonify({"ok": False, "error": "bad token"}), 403
+    _note_esp_ip()
     return jsonify(_pc_state())
 
 

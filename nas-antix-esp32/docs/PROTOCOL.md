@@ -235,11 +235,14 @@ Le navigateur sonde `GET /api/hb` (heartbeat adaptatif : 3 s en temps normal,
   s'éteint… » puis redirection vers `esp_url` (la page de l'ESP32) après 3 s ;
 - serveur mort sans avertissement (arrêt manuel du PC, coupure) → 2 échecs
   (~4-5 s) → même redirection ;
-- `esp_url` est **résolue en IP par le serveur** (`powerctl.esp_url_clients()`),
-  car tous les clients ne savent pas résoudre le mDNS « .local » (Android,
-  Windows sans Bonjour) : sinon la redirection atterrissait sur « impossible
-  de se connecter à cette adresse ». La dernière IP connue est gardée en
-  réserve si la résolution échoue un instant ;
+- `esp_url` est **toujours une IP** (`powerctl.esp_url_clients()`), car tous
+  les clients ne savent pas résoudre le mDNS « .local » (Android, Windows
+  sans Bonjour) : sinon la redirection atterrissait sur « impossible de se
+  connecter à cette adresse ». Priorité à l'IP source des pings de la carte
+  (`/esp32/ping` enregistre `request.remote_addr` toutes les 5 s — aucune
+  résolution nécessaire, avahi/nss-mdns peuvent être absents du serveur) ;
+  sinon une URL déjà en IP, sinon la résolution serveur, sinon la dernière
+  IP connue, le nom mDNS n'arrive qu'en tout dernier recours ;
 - sur la page ESP32 : « Mise à jour » ou « Maintenance en cours » pendant une
   opération, sinon « ⚫ Le PC est éteint » avec le bouton d'allumage normal
   (jamais de redirection automatique vers le PC quand il est éteint) ;
