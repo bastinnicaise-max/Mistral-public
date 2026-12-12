@@ -233,6 +233,17 @@ def marquee(txt, width, t, speed=5.0):
     return (pad + pad)[off:off + width]
 
 
+def shine_draw(r, c, text, base_style, t, speed=4.0, win=4):
+    text = clip(text, max(4, W - c - 2))
+    put(r, c, base_style + text + RST)
+    n = len(text) + win + 6
+    head = int((t * speed) % n) - win
+    for k in range(win):
+        p = head + k
+        if 0 <= p < len(text):
+            put(r, c + p, (F(226) if k == win - 1 else F(231)) + BOLD + text[p] + RST)
+
+
 def center_x(s):
     return max(0, (W - len(s)) // 2)
 
@@ -827,10 +838,17 @@ def screen_home(stats, nverbs):
 
         sparks.step(1 / 20)
         sparks.draw()
+        grad = grade_for(stats.get("total", 0))
+        mus = ("ON " + ("♫" if int(t * 2) % 2 else "♪")) if (SND and SND.music_on) else "off"
         bl = " GRADE : %s · ★ %d · %d parties · %d verbes · MUSIQUE : %s " % (
-            grade_for(stats.get("total", 0)), stats["best"], stats["games"], nverbs,
-            "ON ♫" if (SND and SND.music_on) else "off")
-        ctext(H - 3, clip(bl, W - 2), F(GOLD) + BOLD if stats["best"] else F(GREY))
+            grad, stats["best"], stats["games"], nverbs, mus)
+        bstyle = F(GOLD) + BOLD if stats["best"] else F(GREY)
+        blc = max(0, (W - len(bl)) // 2)
+        put(H - 3, blc, bstyle + clip(bl, W - 2) + RST)
+        if len(bl) <= W - 2:
+            shine_draw(H - 3, blc + 9, grad, "", t)
+            if int(t * 3) % 2:
+                put(H - 3, blc + 9 + len(grad) + 3, F(226) + BOLD + "★" + RST)
         hint_bar(H - 2, "↑↓ choisir · ENTRÉE valider · M musique")
         if SND and not SND.works:
             ctext(H - 1, clip(SND.hint, W - 2), F(88))
@@ -1261,7 +1279,7 @@ def verb_result_screen(verb, fills, correctness, points, perfect, mult,
                     put(rr + 1, bx + 5, F(GOLD) + BOLD + "VERBE PARFAIT ! +150   " + encour + RST)
                 else:
                     put(rr + 1, bx + 5, F(GOLD) + BOLD + " " * (len(encour) + 20) + RST)
-            put(rr + 2, bx + 5, F(GOLD) + BOLD + "SCORE TOTAL : %d" % score + RST)
+            shine_draw(rr + 2, bx + 5, "SCORE TOTAL : %d" % score, F(GOLD) + BOLD, now - t0, speed=6.0)
             ctext(H - 4, "─── ENTRÉE pour continuer ───", F(CYAN) if int(now * 3) % 2 else F(240))
 
         sparks.step(1 / 20)
@@ -1356,7 +1374,7 @@ def game_end_screen(score, elapsed, perfects, n_verb, stats):
             put(8, bx + 6, F(CYAN) + BOLD + "VERBES PARFAITS   : %d × %d = +%d" % (perfects, END_BONUS_PERFECT, perfect_bonus) + RST)
         if stage >= 5:
             big = "SCORE FINAL : %d" % final
-            put(10, center_x(big), F(GOLD) + BOLD + big + RST)
+            shine_draw(10, center_x(big), big, F(GOLD) + BOLD, t, speed=5.0)
             if int(t * 3) % 2:
                 put(10, center_x(big) - 3, F(226) + "★" + RST)
                 put(10, center_x(big) + len(big) + 1, F(226) + "★" + RST)
@@ -1373,7 +1391,9 @@ def game_end_screen(score, elapsed, perfects, n_verb, stats):
             else:
                 ctext(12, "record à battre : %d" % stats["best"], F(GREY))
             gtxt = "GRADE : %s · %d pts cumulés" % (grade_after, new_total)
-            ctext(13, gtxt, F(PINK) + BOLD)
+            gc = max(0, (W - len(gtxt)) // 2)
+            put(13, gc, F(PINK) + BOLD + gtxt + RST)
+            shine_draw(13, gc + 8, grade_after, "", t)
             if grade_up:
                 if int(t * 4) % 2:
                     ctext(14, "★ NOUVEAU GRADE : %s ! ★" % grade_after, F(226) + BOLD)
