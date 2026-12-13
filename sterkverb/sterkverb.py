@@ -41,7 +41,11 @@ BEST_FILE = os.path.join(BASE_DIR, "sterkverb_record.json")
 VERBS_PER_GAME = 10
 PTS_FIELD = 100
 PTS_PERFECT = 150
-TIME_BONUS_MAX = 2000
+PARTIAL_NEAR = 0.3
+PARTIAL_SWAP = 0.2
+PARTIAL_MIN = 0.1
+TIME_BONUS_MAX = 1500
+TIME_BONUS_SPAN = 480.0
 END_BONUS_PERFECT = 50
 MASTER_STREAK = 3
 HARD_MULT = 2
@@ -651,6 +655,38 @@ def match_answer(mine, expected):
     return m in alts
 
 
+def _lev(a, b, cap=3):
+    if abs(len(a) - len(b)) >= cap:
+        return cap
+    prev = list(range(len(b) + 1))
+    for i in range(1, len(a) + 1):
+        cur = [i] + [0] * len(b)
+        for j in range(1, len(b) + 1):
+            cur[j] = min(prev[j] + 1, cur[j - 1] + 1,
+                         prev[j - 1] + (a[i - 1] != b[j - 1]))
+        if min(cur) >= cap:
+            return cap
+        prev = cur
+    return prev[len(b)]
+
+
+def answer_level(mine, expected):
+    m = norm(mine)
+    if not m:
+        return 0.0
+    alts = [norm(a) for a in re.split(r"[,;/]", expected or "") if a.strip()]
+    if m in alts:
+        return 1.0
+    d = min((_lev(m, a) for a in alts), default=3)
+    if d >= 3:
+        return 0.0
+    if d == 1:
+        return PARTIAL_NEAR
+    if d == 2 and any(len(a) == len(m) and sorted(a) == sorted(m) for a in alts):
+        return PARTIAL_SWAP
+    return PARTIAL_MIN
+
+
 def grade_for(total):
     name = GRADES[0][1]
     for th, nm in GRADES:
@@ -668,9 +704,9 @@ def combo_mult(streak):
     return 1.0 + 0.25 * min(streak, 8)
 
 
-def compute_points(correct_count, streak):
-    base = correct_count * PTS_FIELD
-    perfect = correct_count == 4
+def compute_points(levels, streak):
+    base = int(sum(levels) * PTS_FIELD)
+    perfect = all(lv >= 1.0 for lv in levels)
     mult = combo_mult(streak)
     pts = int((base + (PTS_PERFECT if perfect else 0)) * mult)
     return pts, perfect, mult
@@ -808,8 +844,8 @@ def screen_home(stats, nverbs):
 
         items = ["▶  JOUER", "✎  GÉRER LES VERBES",
                  "MODE : DIFFICILE ★" if stats.get("hard_mode") else "MODE : NORMAL",
-                 "✖  QUITTER"]
-        acts = ["play", "edit", "mode", "exit"]
+                 "✦  STATS", "✖  QUITTER"]
+        acts = ["play", "edit", "mode", "stats", "exit"]
         bw, bh = 34, len(items) * 2 + 3
         bx = center_x(" " * bw)
         by = 10 if small else 19
@@ -938,8 +974,8 @@ def verb_round(verb, idx, total_n, score, streak, game_t0, hard=False):
     t0 = time.time()
 
     def finish():
-        correctness = [match_answer(fills[i] or "", verb[i]) for i in range(5)]
-        return correctness, fills, reveal
+        levels = [answer_level(fills[i] or "", verb[i]) for i in range(5)]
+        return levels, fills, reveal
 
     while True:
         term_size()
@@ -1183,7 +1219,7 @@ class Popups:
 # Correction d'un verbe (typewriter)
 # ──────────────────────────────────────────────────────────────────────
 
-def verb_result_screen(verb, fills, correctness, points, perfect, mult,
+def verb_result_screen(verb, fills, levels, points, perfect, mult,
                        streak, idx, total_n, score, hard=False, mastered=False):
     sparks = Sparks()
     t0 = time.time()
@@ -1193,15 +1229,17 @@ def verb_result_screen(verb, fills, correctness, points, perfect, mult,
 
     lines = []
     for i in range(5):
-        ok = correctness[i]
+        lv = levels[i]
+        ok = lv >= 1.0
+        partial = 0.0 < lv < 1.0
         mine = fills[i] if fills[i] else "—"
-        mark = "✔" if ok else "✗"
+        mark = "✔" if ok else ("≈" if partial else "✗")
         corr = "" if ok else "→ " + verb[i]
-        lines.append((COL_LABELS[i], mine, mark, corr, ok))
+        lines.append((COL_LABELS[i], mine, mark, corr, ok, partial))
     if len(verb) > 5 and verb[5]:
-        lines.append(("NOTE", verb[5], "", "", True))
+        lines.append(("NOTE", verb[5], "", "", True, False))
     lens = []
-    for label, mine, mark, corr, ok in lines:
+    for label, mine, mark, corr, ok, partial in lines:
         full = label + " " + mine + "  " + mark + (("  " + corr) if corr else "")
         lens.append(len(full))
     total_chars = sum(lens)
@@ -1226,7 +1264,7 @@ def verb_result_screen(verb, fills, correctness, points, perfect, mult,
 
         r = 3
         remaining = vis
-        for li, (label, mine, mark, corr, ok) in enumerate(lines):
+        for li, (label, mine, mark, corr, ok, partial) in enumerate(lines):
             full = label + " " + mine + "  " + mark + (("  " + corr) if corr else "")
             L = max(0, min(remaining, len(full)))
             o1 = len(label) + 1
@@ -1238,7 +1276,8 @@ def verb_result_screen(verb, fills, correctness, points, perfect, mult,
             if L > o1:
                 put(r, bx + 5 + o1, (F(GREEN) if ok else F(WHITE)) + BOLD + full[o1:min(L, o2)] + RST)
             if L > o3:
-                put(r, bx + 5 + o3, (F(GREEN) if ok else F(RED)) + BOLD + full[o3:min(L, o4)] + RST)
+                mstyle = F(GREEN) if ok else (F(226) if partial else F(RED))
+                put(r, bx + 5 + o3, mstyle + BOLD + full[o3:min(L, o4)] + RST)
             if corr and L > o5:
                 cstyle = F(GREEN) + BOLD
                 if int(now * 5) % 2:
@@ -1298,7 +1337,7 @@ def verb_result_screen(verb, fills, correctness, points, perfect, mult,
                     break
                 budget = float(total_chars)
                 skip = True
-                if not perfect and any(not ok for _, _, _, _, ok in lines):
+                if not perfect and any(not ok for _, _, _, _, ok, _ in lines):
                     sfx("err")
                 else:
                     sfx("pop")
@@ -1313,7 +1352,7 @@ def verb_result_screen(verb, fills, correctness, points, perfect, mult,
 # ──────────────────────────────────────────────────────────────────────
 
 def game_end_screen(score, elapsed, perfects, n_verb, stats):
-    time_bonus = max(0, TIME_BONUS_MAX - int(elapsed * 10))
+    time_bonus = max(0, int(TIME_BONUS_MAX * (1.0 - elapsed / TIME_BONUS_SPAN)))
     perfect_bonus = perfects * END_BONUS_PERFECT
     final = score + time_bonus + perfect_bonus
     new_record = final > stats["best"]
@@ -1468,8 +1507,8 @@ def play_game(verbs, stats):
         if correctness is None:
             save_stats(stats)
             return
-        n_correct = sum(1 for i in range(5) if i != reveal and correctness[i])
-        pts, perfect, mult = compute_points(n_correct, streak)
+        lv4 = [correctness[i] for i in range(5) if i != reveal]
+        pts, perfect, mult = compute_points(lv4, streak)
         was_hard = is_hard(verb[0], stats)
         earned = pts * HARD_MULT if was_hard else pts
         st = stats.setdefault("verbstats", {}).setdefault(
@@ -1637,6 +1676,113 @@ def confirm_delete(word):
 
 
 # ──────────────────────────────────────────────────────────────────────
+# Statistiques
+# ──────────────────────────────────────────────────────────────────────
+
+def screen_stats(stats, verbs):
+    sparks = Sparks()
+    t0 = time.time()
+    vs = stats.get("verbstats", {})
+
+    def cst(inf):
+        return vs.get(inf) or {"f": 0, "o": 0, "s": 0}
+
+    tot_o = sum(cst(v[0])["o"] for v in verbs)
+    tot_f = sum(cst(v[0])["f"] for v in verbs)
+    seen = [v for v in verbs if cst(v[0])["f"] + cst(v[0])["o"] > 0]
+    mastered = sum(1 for v in verbs if cst(v[0])["s"] >= MASTER_STREAK)
+    encours = sum(1 for v in verbs if is_hard(v[0], stats))
+    prec = 100 * tot_o // max(1, tot_o + tot_f)
+    pct_m = 100 * mastered // max(1, len(verbs))
+
+    def hard_key(v):
+        st = cst(v[0])
+        a = st["f"] + st["o"]
+        return (-st["f"] / a, -a)
+
+    def easy_key(v):
+        st = cst(v[0])
+        a = st["f"] + st["o"]
+        return (-st["o"] / a, -a)
+
+    hard_list = sorted(seen, key=hard_key)[:10]
+    easy_list = sorted(seen, key=easy_key)[:10]
+
+    while True:
+        term_size()
+        t = time.time() - t0
+        frame_begin()
+        draw_stars(t)
+
+        bw = 68
+        bh = H - 4
+        bx = center_x(" " * bw)
+        pulse = RAINBOW[int(t * 4) % len(RAINBOW)]
+        box(1, bx, bh, bw, F(pulse) + BOLD, " STATISTIQUES ", tstyle=F(WHITE) + BOLD)
+
+        topn = max(3, min(10, (H - 14) // 2))
+        barw = 14
+        filln = mastered * barw // max(1, len(verbs))
+        mbar = "█" * filln + "░" * (barw - filln)
+
+        info = [
+            ("GRADE", grade_for(stats.get("total", 0))),
+            ("CUMUL", "%d pts" % stats.get("total", 0)),
+            ("RECORD", str(stats.get("best", 0))),
+            ("PARTIES", str(stats.get("games", 0))),
+            ("PRÉCISION", "%d%%  (%d/%d)" % (prec, tot_o, tot_o + tot_f)),
+            ("MOTS VUS", "%d/%d" % (len(seen), len(verbs))),
+            ("MAÎTRISÉS", "%d/%d  %d%%" % (mastered, len(verbs), pct_m)),
+            ("", mbar),
+            ("EN COURS", str(encours)),
+            ("JAMAIS VUS", str(len(verbs) - len(seen))),
+        ]
+        for i, (k, val) in enumerate(info):
+            r = 3 + i
+            if r > bh - 2:
+                break
+            if k:
+                put(r, bx + 2, F(245) + "%-10s" % k + RST)
+                put(r, bx + 13, F(GOLD) + BOLD + clip(val, 16) + RST)
+            else:
+                put(r, bx + 13, F(GREEN) + BOLD + clip(mbar, 16) + RST)
+
+        def word_line(n, v, st):
+            a = st["f"] + st["o"]
+            pct = 100 * st["o"] // a
+            mark = "✗" if st["f"] >= st["o"] else "✔"
+            return "%2d. %-11s %3d%%  %s%d ✔%d" % (n, clip(v[0], 11), pct, mark, st["f"], st["o"])
+
+        put(3, bx + 33, F(226) + BOLD + "PLUS DIFFICILES" + RST)
+        if hard_list:
+            for i, v in enumerate(hard_list[:topn]):
+                st = cst(v[0])
+                col = F(RED) if i < 3 else F(250)
+                put(4 + i, bx + 33, col + word_line(i + 1, v, st) + RST)
+        else:
+            put(4, bx + 33, F(240) + "aucun mot vu" + RST)
+        r2 = 4 + topn + 1
+        put(r2, bx + 33, F(CYAN) + BOLD + "PLUS FACILES" + RST)
+        if easy_list:
+            for i, v in enumerate(easy_list[:topn]):
+                st = cst(v[0])
+                put(r2 + 1 + i, bx + 33, F(GREEN) + word_line(i + 1, v, st) + RST)
+        else:
+            put(r2 + 1, bx + 33, F(240) + "aucun mot vu" + RST)
+
+        sparks.rain(random.randrange(0, max(1, H)), 1) if random.random() < 0.04 else None
+        sparks.step(1 / 20)
+        sparks.draw()
+        hint_bar(H - 2, "ENTRÉE / ÉCHAP retour")
+        flush()
+
+        k = get_key(0.05)
+        if k in ("ESC", "ENTER", "QUIT"):
+            sfx("back")
+            return
+
+
+# ──────────────────────────────────────────────────────────────────────
 # Éditeur : formulaire 5 champs
 # ──────────────────────────────────────────────────────────────────────
 
@@ -1767,10 +1913,18 @@ def selftest():
     hs = dict(stats, hard_mode=True)
     order = pick_order(verbs, 10, hs)
     assert any(v[0] == "geven" for v in order), "ordre difficile"
-    pts, perfect, mult = compute_points(4, 2)
+    pts, perfect, mult = compute_points([1.0] * 4, 2)
     assert perfect and pts == int((4 * PTS_FIELD + PTS_PERFECT) * mult), "score"
-    pts2, perfect2, _ = compute_points(2, 0)
+    pts2, perfect2, _ = compute_points([1.0, 1.0, 0.0, 0.0], 0)
     assert not perfect2 and pts2 == 2 * PTS_FIELD, "score 2"
+    assert answer_level("gaf", "geven, gaf") == 1.0, "niveau exact"
+    assert answer_level("gaft", "gaf") == PARTIAL_NEAR, "1 lettre fausse"
+    assert answer_level("gfa", "gaf") == PARTIAL_SWAP, "2 lettres inversees"
+    assert answer_level("wzf", "gaf") == PARTIAL_MIN, "2 lettres fausses"
+    assert answer_level("totalementautre", "gaf") == 0.0, "rien au-dela"
+    assert answer_level("", "gaf") == 0.0, "vide -> 0"
+    tb300 = max(0, int(TIME_BONUS_MAX * (1.0 - 300 / TIME_BONUS_SPAN)))
+    assert 0 < tb300 < TIME_BONUS_MAX, "bonus temps etale"
     for name in ["move", "nav", "select", "back", "tick", "del", "commit", "ok", "err",
                  "perfect", "riser", "explosion", "whoosh", "fanfare", "record", "sad",
                  "combo", "pop", "good", "filled"]:
@@ -1823,6 +1977,10 @@ def main():
             elif action == "edit":
                 wipe()
                 screen_editor(verbs, stats)
+                wipe()
+            elif action == "stats":
+                wipe()
+                screen_stats(stats, verbs)
                 wipe()
     finally:
         try:

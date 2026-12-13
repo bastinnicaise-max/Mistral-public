@@ -46,6 +46,11 @@ animation de focus (flash + éclats + balayage).
 - 100 pts par colonne juste, +150 si le verbe est parfait,
   combo jusqu'à ×3 en enchaînant les verbes parfaits,
   bonus temps et bonus verbes parfaits en fin de partie.
+- Presque juste, ça compte : une lettre fausse rapporte 30 pts sur la
+  colonne (marque `≈` dorée), deux lettres inversées 20 pts, deux lettres
+  fausses 10 pts — au-delà, rien.
+- Bonus temps étalé : il descend en ligne droite de 1500 à 0 sur les
+  8 premières minutes de partie (plus besoin de courir pour en avoir).
 - Meilleur score et points cumulés sauvegardés (`sterkverb_record.json`).
 
 ## Réponses multiples et notes
@@ -56,6 +61,13 @@ animation de focus (flash + éclats + balayage).
   quand le français est la case révélée (pour distinguer `kunnen` capacité
   de `mogen` permission) et au comptage des scores.
 - Un mot (ou une note) trop long pour la case défile au lieu d'être coupé.
+
+## Statistiques
+
+Le menu d'accueil a une entrée `✦ STATS` : grade et points cumulés, record,
+nombre de parties, précision globale, mots vus / maîtrisés (avec barre de
+progression), et le top 10 des mots les plus difficiles et des plus faciles,
+triés par taux de réussite. `ÉCHAP` ou `ENTRÉE` pour revenir.
 
 ## Musique
 
