@@ -18,9 +18,12 @@
       python3 music_tui.py --open chanson_compact.txt
       python3 music_tui.py --silent            # édition sans audio
 
-  Audio : aucun module à installer. Le programme envoie le mix 8 bits à
-  aplay (ALSA), sinon pacat (PulseAudio), sinon play (SoX). Sans aucun des
-  trois, il tourne en mode muet (tout le reste marche).
+  Audio : aucun module à installer. Le mix 8 bits est envoyé à aplay (ALSA),
+  sinon pacat (PulseAudio), sinon play (SoX), sinon ffplay. Si un lecteur meurt
+  (périphérique occupé…) le suivant prend le relais, et une nouvelle tentative
+  a lieu toutes les 3 s — le message d'état le signale. --audio aplay force un
+  lecteur. Sans aucun des quatre, le programme tourne en mode muet (tout le
+  reste marche).
 
   Il cherche les sons dans cet ordre : --pak, sounds.pak à côté du script,
   puis --sounds (dossier de .wav, compressés à la volée en 8 bits).
@@ -34,7 +37,8 @@
       + / -              ajouter / supprimer une page
       b  BPM (100-400)   L  boucle    r  passages (lecture et export WAV)
       v  écouter la ligne courante   n  écoute auto au déplacement
-      o  ouvrir un code (.txt compact ou ancien) ou un .mid
+      o  navigateur de fichiers compatibles : codes .txt, .mid, sons .pak
+         (↑↓ choisir, ENTRÉE ouvrir, d changer de dossier, t taper un chemin)
       s  enregistrer le code compact   S  enregistrer l'ancien format
       e  exporter en WAV   c  voir / copier le code compact (y = copier)
       ?  aide    q  quitter
@@ -147,57 +151,173 @@ def load_samples(args):
     return samples, sr, msg
 
 
+# ═════════════════════════════════════ fichiers compatibles ═══════════════
+def sniff_file(path):
+    """-> None | 'dir' | 'pak' | 'mid' | 'compact' | 'code' (ancien format)."""
+    if os.path.isdir(path):
+        return 'dir'
+    base = os.path.basename(path)
+    ext = base.rsplit('.', 1)[-1].lower() if '.' in base else ''
+    try:
+        if ext == 'pak':
+            with open(path, 'rb') as f:
+                return 'pak' if f.read(7) == b'SB3PAK1' else None
+        if ext in ('mid', 'midi'):
+            with open(path, 'rb') as f:
+                return 'mid' if f.read(4) == b'MThd' else None
+        if ext == 'txt':
+            if os.path.getsize(path) > 2 * 1024 * 1024:
+                return None
+            with open(path, 'r', encoding='utf-8', errors='replace') as f:
+                data = f.read()
+            ok, bpm, loop, pages = C.verify(data.split('\n'))
+            if not pages:
+                return None
+            return 'compact' if data.lstrip().startswith(C.COMPACT_MARKER) else 'code'
+    except OSError:
+        return None
+    return None
+
+
+KIND_LABEL = {'dir': 'dossier', 'pak': 'sons .pak', 'mid': 'MIDI',
+              'compact': 'code compact', 'code': 'code ancien'}
+
+
+def scan_dir(folder):
+    """-> [(nom, type, taille, mtime)] : dossiers d'abord, puis fichiers
+    compatibles par date décroissante."""
+    rows = []
+    try:
+        with os.scandir(folder) as it:
+            for e in it:
+                if e.name.startswith('.'):
+                    continue
+                try:
+                    kind = sniff_file(e.path)
+                    if not kind:
+                        continue
+                    st = e.stat()
+                    rows.append((e.name, kind, st.st_size, st.st_mtime))
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    dirs = sorted((r for r in rows if r[1] == 'dir'), key=lambda r: r[0].lower())
+    files = sorted((r for r in rows if r[1] != 'dir'), key=lambda r: -r[3])
+    return dirs + files
+
+
+def human_size(n):
+    return '%d Ko' % (n // 1024) if n >= 1024 else '%d o' % n
+
+
 # ═══════════════════════════════════════════ audio temps réel ═════════════
+BACKEND_CMDS = (
+    ('aplay', lambda sr: ['aplay', '-q', '-f', 'U8', '-c', '1', '-r', str(sr), '-t', 'raw', '-']),
+    ('pacat', lambda sr: ['pacat', '--raw', '--format=u8', '--rate=%d' % sr, '--channels=1', '--latency-msec=40', '-']),
+    ('play', lambda sr: ['play', '-q', '-t', 'u8', '-c', '1', '-r', str(sr), '-']),
+    ('ffplay', lambda sr: ['ffplay', '-nodisp', '-loglevel', 'quiet', '-f', 'u8', '-ar', str(sr), '-ac', '1', '-i', '-']),
+)
+
+
 class AudioBackend:
-    def __init__(self, sr):
+    """Envoie le flux 8 bits au premier lecteur disponible. Si un lecteur meurt
+    (périphérique occupé, session Pulse qui change…), on passe au suivant, et
+    reset() permet de tout réessayer plus tard."""
+
+    def __init__(self, sr, only=None):
+        self.sr = sr
+        self.only = only
         self.proc = None
         self.name = None
-        import subprocess as sp
-        for name, cmd in (
-            ('aplay', ['aplay', '-q', '-f', 'U8', '-c', '1', '-r', str(sr), '-t', 'raw', '-']),
-            ('pacat', ['pacat', '--raw', '--format=u8', '--rate=%d' % sr, '--channels=1', '--latency-msec=40', '-']),
-            ('play', ['play', '-q', '-t', 'u8', '-c', '1', '-r', str(sr), '-']),
-        ):
-            try:
-                self.proc = sp.Popen(cmd, stdin=sp.PIPE, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
-                self.name = name
-                break
-            except OSError:
-                continue
+        self.i = 0
+        self._spawn()
 
-    def write(self, data):
-        if self.proc is None:
-            return
-        try:
-            self.proc.stdin.write(data)
-            self.proc.stdin.flush()
-        except (BrokenPipeError, OSError, ValueError):
+    def cmds(self):
+        return [b for b in BACKEND_CMDS if not self.only or b[0] == self.only]
+
+    def available(self):
+        return self.proc is not None or self.i < len(self.cmds())
+
+    def reset(self):
+        self.i = 0
+
+    def close(self):
+        if self.proc is not None:
             try:
                 self.proc.stdin.close()
             except Exception:
                 pass
             self.proc = None
 
+    def _spawn(self):
+        import subprocess as sp
+        cmds = self.cmds()
+        while self.i < len(cmds):
+            name, make = cmds[self.i]
+            self.i += 1
+            try:
+                p = sp.Popen(make(self.sr), stdin=sp.PIPE, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+            except OSError:
+                continue
+            time.sleep(0.25)                      # le laisser ouvrir le périphérique
+            if p.poll() is None:
+                self.proc, self.name = p, name
+                return True
+            try:
+                p.stdin.close()
+            except Exception:
+                pass
+            p.wait()
+        self.proc, self.name = None, None
+        return False
+
+    def write(self, data):
+        while True:
+            if self.proc is None and not self._spawn():
+                return False
+            try:
+                self.proc.stdin.write(data)
+                self.proc.stdin.flush()
+                return True
+            except (BrokenPipeError, OSError, ValueError):
+                self.close()
+
 
 class Mixer:
-    """Mixeur 8 bits : rejouer un son le coupe et le relance (comme Scratch)."""
+    """Mixeur 8 bits : rejouer un son le coupe et le relance (comme Scratch).
+    L'écriture est cadencée par une horloge de flux : on ne met jamais plus de
+    données dans le lecteur qu'il n'en consomme, sinon la latence s'accumule."""
 
-    def __init__(self, samples, sr):
+    def __init__(self, samples, sr, only=None):
         self.samples = samples or {}
         self.sr = sr
-        self.out = AudioBackend(sr)
+        self.only = only
+        self.out = AudioBackend(sr, only)
         self.lock = threading.Lock()
         self.live = {}
         self.events = []
         self.ev_i = 0
-        self.t0 = 0.0
-        self.pos = 0
         self.playing = False
+        self.streaming = False
+        self.stream_t0 = 0.0
+        self.stream_pos = 0
         self.error = None
+        self.last_try = 0.0
         threading.Thread(target=self._run, daemon=True).start()
 
     def available(self):
-        return self.out.proc is not None
+        return self.out.available()
+
+    def set_samples(self, samples, sr):
+        """Change de sons à chaud (pak chargé dans le navigateur)."""
+        self.stop()
+        with self.lock:
+            self.samples = samples
+            self.sr = sr
+            self.streaming = False
+        self.out.close()
+        self.out = AudioBackend(sr, self.only)
 
     def trigger(self, key):
         sig = self.samples.get(key)
@@ -211,9 +331,8 @@ class Mixer:
             self.live = {}
             self.events = sorted(events)
             self.ev_i = 0
-            self.t0 = time.time()
-            self.pos = 0
             self.playing = True
+            self.streaming = False
 
     def stop(self):
         with self.lock:
@@ -240,27 +359,41 @@ class Mixer:
         return bytes(128 + max(-half, min(half, v)) for v in acc)
 
     def _run(self):
+        blk = self.sr // 20
         while True:
             time.sleep(0.004)
+            now = time.time()
             with self.lock:
+                if not self.playing and not self.live:
+                    self.streaming = False
+                    continue
+                if not self.streaming:
+                    self.streaming = True
+                    self.stream_t0 = now
+                    self.stream_pos = 0
+                allowed = int((now - self.stream_t0) * self.sr)
+                n = min(allowed - self.stream_pos, blk)
+                if n < 16:
+                    continue
                 if self.playing:
-                    target = int((time.time() - self.t0) * self.sr)
-                    while self.ev_i < len(self.events) and self.events[self.ev_i][0] * self.sr <= target:
+                    while self.ev_i < len(self.events) and self.events[self.ev_i][0] * self.sr <= self.stream_pos + n:
                         key = self.events[self.ev_i][1]
                         self.ev_i += 1
                         sig = self.samples.get(key)
                         if sig and len(sig) > 1:
                             self.live[key] = [sig, 0]
-                    if target <= self.pos:
-                        continue
-                    n = min(target - self.pos, self.sr // 5)
-                    data = self._mix(n)
-                    self.pos += n
-                elif self.live:
-                    data = self._mix(self.sr // 20)
-                else:
-                    continue
-            self.out.write(data)
+                data = self._mix(n)
+                self.stream_pos += n
+            if self.out.proc is None:
+                if now - self.last_try >= 3:
+                    self.last_try = now
+                    self.out.reset()
+                    if self.out._spawn():
+                        self.error = None
+                    else:
+                        self.error = 'aucun lecteur audio (aplay, pacat, play, ffplay) — nouvelle tentative dans 3 s'
+            elif not self.out.write(data):
+                self.error = 'audio coupé — nouvelle tentative dans 3 s'
 
 
 # ═══════════════════════════════════════════ rendu WAV (export) ═══════════
@@ -324,7 +457,7 @@ class App:
         self.screen = screen
         self.args = args
         self.samples, self.sr, self.snd_msg = load_samples(args)
-        self.mixer = Mixer({} if args.silent else self.samples, self.sr)
+        self.mixer = Mixer({} if args.silent else self.samples, self.sr, only=args.audio)
         if args.silent:
             self.snd_msg = 'sons : coupés (--silent)'
         self.bpm, self.loop = 150, 0
@@ -336,7 +469,7 @@ class App:
         self.repeats = 1
         self.playing = False
         self.nodelay_on = False
-        self.msg = ('o : ouvrir un code ou un .mid — h : aide', P_INFO)
+        self.msg = ('o : fichiers (codes, .mid, .pak) — ? : aide', P_INFO)
         self.path = 'chanson'
         self._compact = None
         self._pagestrs = None
@@ -556,7 +689,7 @@ class App:
         y += 1
         if y < h:
             hint = ' ←↓↑→ déplacer  ENTRÉE poser  x effacer  ESPACE lecture  1-5 forme  b BPM  L boucle' \
-                   '  , . page  +/- page  v écouter  o ouvrir  s sauver  e WAV  c code  ? aide  q quitter'
+                   '  , . page  +/- page  v écouter  o fichiers  s sauver  e WAV  c code  ? aide  q quitter'
             s.addstr(y, 0, hint[:w], curses.A_DIM)
         y += 1
         if y < h:
@@ -691,7 +824,7 @@ class App:
         self.playing = False
         self.nodelay_on = False
         self.screen.nodelay(False)
-        self.say('o : ouvrir un code ou un .mid — h : aide')
+        self.say('o : fichiers (codes, .mid, .pak) — ? : aide')
         self.draw()
 
     # ---------- fichiers ----------
@@ -755,9 +888,112 @@ class App:
             P_OK if ok else P_ERR)
 
     def do_open(self):
-        p = self.prompt('ouvrir : ', '')
-        if p:
-            self.open_file(p)
+        self.browse()
+
+    def load_pak_file(self, path):
+        loaded = load_pak(path)
+        if not loaded:
+            self.say('pak illisible : %s' % os.path.basename(path), P_ERR)
+            return
+        samples, sr = loaded
+        self.mixer.stop()
+        self.mixer.set_samples(samples, sr)
+        self.samples, self.sr = samples, sr
+        self.snd_msg = 'sons : %s (%d échantillons, %d Hz)' % (os.path.basename(path), len(samples), sr)
+        self.say('%s chargé : %d échantillons à %d Hz' % (os.path.basename(path), len(samples), sr), P_OK)
+
+    def browse(self):
+        """Navigateur des fichiers compatibles du dossier courant :
+        codes .txt (compact ou ancien), .mid, et .pak de sons."""
+        folder = getattr(self, 'browse_dir', None) or os.getcwd()
+        sel = top = 0
+        while True:
+            rows = [('..', 'dir', 0, 0)] + scan_dir(folder)
+            h, w = self.screen.getmaxyx()
+            wh, ww = min(h - 4, 26), min(w - 6, 88)
+            if wh < 8 or ww < 40:
+                self.say('fenêtre trop petite pour le navigateur', P_ERR)
+                return
+            win = curses.newwin(wh, ww, 1, (w - ww) // 2)
+            win.box()
+            show = folder
+            if len(show) > ww - 12:
+                show = '…' + show[-(ww - 14):]
+            win.addstr(0, 2, ' ouvrir — %s ' % show, curses.A_BOLD)
+            visible = wh - 3
+            sel = max(0, min(len(rows) - 1, sel))
+            top = max(0, min(sel, max(0, len(rows) - visible)))
+            top = min(top, sel)
+            if not rows:
+                win.addstr(1, 2, '(aucun fichier compatible ici)', curses.A_DIM)
+            for i in range(visible):
+                idx = top + i
+                if idx >= len(rows):
+                    break
+                name, kind, size, _ = rows[idx]
+                label = name + ('/' if kind == 'dir' else '')
+                pad = ' ' * max(1, ww - 6 - len(label))
+                line = ' %s%s[%s%s]' % (label[:ww - 22], pad, KIND_LABEL[kind],
+                                        ', ' + human_size(size) if kind != 'dir' else '')
+                attr = curses.A_REVERSE if idx == sel else (curses.A_DIM if kind == 'dir' else curses.A_NORMAL)
+                try:
+                    win.addstr(i + 1, 1, line[:ww - 2], attr)
+                except curses.error:
+                    pass
+            foot = ' ↑↓ choisir · ENTRÉE ouvrir · d dossier · t chemin · a rafraîchir · ÉCHAP annuler'
+            try:
+                win.addstr(wh - 2, 1, foot[:ww - 2], curses.A_DIM)
+            except curses.error:
+                pass
+            win.refresh()
+            ch = self.readkey()
+            if ch in (27, ord('q')):
+                return
+            if ch in (curses.KEY_UP, ord('k')):
+                sel -= 1
+            elif ch in (curses.KEY_DOWN, ord('j')):
+                sel += 1
+            elif ch in (curses.KEY_PPAGE,):
+                sel -= visible
+            elif ch in (curses.KEY_NPAGE,):
+                sel += visible
+            elif ch == curses.KEY_RESIZE:
+                continue
+            elif ch in (10, 13):
+                if not rows:
+                    continue
+                name, kind, size, _ = rows[sel]
+                path = os.path.join(folder, name)
+                if kind == 'dir':
+                    if name == '..':
+                        folder = os.path.dirname(folder) or '/'
+                    else:
+                        folder = path
+                    sel = top = 0
+                elif kind == 'pak':
+                    self.load_pak_file(path)
+                    self.browse_dir = folder
+                    return
+                else:
+                    self.browse_dir = folder
+                    self.open_file(path)
+                    return
+            elif ch == ord('d'):
+                p = self.prompt('dossier : ', folder)
+                if p:
+                    p = self.expand(p)
+                    if os.path.isdir(p):
+                        folder, sel, top = p, 0, 0
+                    else:
+                        self.say('dossier introuvable : %s' % p, P_ERR)
+            elif ch == ord('t'):
+                p = self.prompt('ouvrir : ', '')
+                if p:
+                    self.browse_dir = folder
+                    self.open_file(p)
+                    return
+            elif ch == ord('a'):
+                continue
 
     def save(self, compact=True):
         name = ('%s_compact.txt' if compact else '%s_code.txt') % self.path
@@ -829,7 +1065,7 @@ class App:
             '+ / -             ajouter / supprimer une page',
             'b  BPM (100-400)      L  boucle (bit du code)     r  passages (lecture, WAV)',
             'v  écouter la ligne     n  écoute auto au déplacement',
-            'o  ouvrir un code .txt (compact ou ancien) ou un .mid',
+            'o  navigateur de fichiers : codes .txt, .mid, sons .pak',
             's  enregistrer le code compact    S  enregistrer l ancien format',
             'e  exporter en WAV (tes sons, comme Scratch : volume 50, rejeu = coupe)',
             'c  voir le code compact   y  le copier (presse-papiers du terminal)',
@@ -882,7 +1118,7 @@ class App:
                 self.draw()
                 continue
             if self.mixer.error:
-                self.say('audio coupé (%s a quitté)' % self.mixer.out.name, P_ERR)
+                self.say(self.mixer.error, P_ERR)
                 self.mixer.error = None
             if ch in (curses.KEY_UP, ord('k')):
                 self.move(-1, 0)
@@ -951,6 +1187,8 @@ def main():
     ap.add_argument('--sounds', default=None, help='dossier de .wav si pas de pak')
     ap.add_argument('--open', default=None, metavar='FICHIER', help='charger un code .txt ou un .mid')
     ap.add_argument('--silent', action='store_true', help='pas d audio (édition seule)')
+    ap.add_argument('--audio', default=None, choices=['aplay', 'pacat', 'play', 'ffplay'],
+                    help='forcer le lecteur audio (sinon détection automatique)')
     args = ap.parse_args()
     os.environ.setdefault('ESCDELAY', '25')
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

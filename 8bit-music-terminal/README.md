@@ -22,7 +22,9 @@ python3 music_tui.py --silent                        # édition sans audio
 ```
 
 Audio : le mix 8 bits est envoyé à `aplay` (ALSA), sinon `pacat` (PulseAudio), sinon `play`
-(SoX). Sans aucun des trois, le programme tourne en mode muet (tout le reste marche).
+(SoX), sinon `ffplay`. Si un lecteur meurt (périphérique occupé…), le suivant prend le
+relais et une nouvelle tentative a lieu toutes les 3 s — le message d'état le signale.
+`--audio aplay` force un lecteur. Sans aucun des quatre, mode muet (tout le reste marche).
 Les `.wav` du dossier sont lus directement (8 ou 16 bits, mono ou stéréo, tout taux) ;
 pas besoin de les convertir, sauf pour la disquette.
 
@@ -43,7 +45,7 @@ Fenêtre : **80 × 30 minimum**.
 | `L` | boucle (le bit du code) |
 | `r` | passages (lecture et export WAV, comme « Passages » dans l'interface web) |
 | `v` / `n` | écouter la ligne / écoute auto au déplacement du curseur |
-| `o` | ouvrir un code `.txt` (compact ou ancien format) ou un `.mid` (mido optionnel) |
+| `o` | navigateur de fichiers compatibles du dossier courant : codes `.txt` (compact/ancien), `.mid`, sons `.pak` — `↑↓` choisir, `ENTRÉE` ouvrir (un `.pak` sélectionné change les sons à chaud), `d` changer de dossier, `t` taper un chemin, `ÉCHAP` annuler |
 | `s` / `S` | enregistrer le code compact / l'ancien format |
 | `e` | exporter en WAV (volume 50 % comme Scratch, rejeu d'un son = coupe) |
 | `c` | voir le code compact — `y` le copier (presse-papiers du terminal, OSC 52) |
