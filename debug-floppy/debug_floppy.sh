@@ -30,6 +30,8 @@ warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*"; }
 ok()   { printf '\033[1;32m[ok]\033[0m %s\n' "$*"; }
 note() { printf '[i] %s\n' "$*"; }
 
+REPORT="${REPORT:-$HOME/floppy-debug-report-$(date +%Y%m%d-%H%M%S).txt}"
+
 # --- rapatriement des droits root -------------------------------------------
 if [ "$(id -u)" -ne 0 ]; then
   if command -v sudo >/dev/null 2>&1; then
@@ -40,7 +42,6 @@ if [ "$(id -u)" -ne 0 ]; then
   fi
 fi
 
-REPORT="${REPORT:-$HOME/floppy-debug-report-$(date +%Y%m%d-%H%M%S).txt}"
 mkdir -p "$(dirname "$REPORT")" 2>/dev/null
 exec > >(tee "$REPORT") 2>&1
 
