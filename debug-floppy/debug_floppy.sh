@@ -265,6 +265,9 @@ fi
 if echo "$ALL" | grep -qiE "drive not ready|no disk|absent or changed|door open|insert disk"; then
   advice 2 "le lecteur ne détecte pas de disquette : disquette mal enfoncée, verrou/porte du lecteur, disquette morte, capteur de porte encrassé, ou lecteur HS. Réessayez avec une autre disquette, ouvrez/fermez la porte une fois, et vérifiez que le voyant s'allume brièvement au test."
 fi
+if echo "$ALL" | grep -qiE "error 10|Aucun périphérique ou adresse|not a valid block device"; then
+  advice 2 "le lecteur déclare « pas de disquette » (open renvoie ENXIO) alors que le contrôleur et le lecteur sont bien détectés : signal media-change bloqué ou lecteur muet. Dans l'ordre : (1) réessayez avec une autre disquette connue en bon état, bien enfoncée, porte bien fermée ; (2) observez le voyant du lecteur pendant un essai de montage — allumé en FIXE = nappe à l'envers ou prise sur le mauvais connecteur (le connecteur après le pli de la nappe = lecteur B:), retournez ou décalez la prise ; voyant qui clignote = le lecteur reçoit les commandes mais ne lit pas ; voyant jamais allumé = nappe/alimentation/lecteur HS ; (3) têtes sales → disquette de nettoyage ; (4) apt install fdutils puis relancez ce script pour floppycontrol."
+fi
 if echo "$ALL" | grep -qiE "I/O error|media error|end_request|blk_update"; then
   advice 3 "erreurs d'E/S en lecture : têtes sales (nettoyage avec disquette de nettoyage), disquette abîmée ou démagnétisée, ou mauvais format (720 Ko lue comme 1.44 Mo). Essayez une autre disquette fraîchement formatée sur une autre machine."
 fi
