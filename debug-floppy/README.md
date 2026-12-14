@@ -29,6 +29,24 @@ Le script ne formate rien, n'écrit jamais sur la disquette et ne touche pas au
 NAS (pas d'extinction ni de redémarrage). Les montages d'essai sont faits en
 `-o ro` puis démontés.
 
+## Utiliser les disquettes 720 Ko (MF2-DD) : `floppy720.sh`
+
+Les disquettes de la boîte « Verbatim MF2-DD » font **720 Ko** (double
+densité) : elles ne peuvent PAS être formatées en 1.44 Mo — d'où les échecs
+à 100 % sur toutes les pistes. Le script `floppy720.sh` force la géométrie
+720 Ko (et stabilise le signal « disquette changée ») avant chaque opération :
+
+```bash
+sudo bash floppy720.sh new       # disquette neuve : formatage 720 + FAT
+sudo bash floppy720.sh mount     # montage sur /media/floppy-debug
+sudo bash floppy720.sh umount    # démontage avant éjection
+sudo bash floppy720.sh status    # état du lecteur
+```
+
+Après chaque changement de disquette (et après un redémarrage), repassez par
+`mount` : la géométrie 720 Ko doit être réappliquée. Avec de vraies disquettes
+HD (2HD, 1.44 Mo), même chose avec `setfdprm -p /dev/fd0 1440/1440`.
+
 ## Le verdict final : `verdict_floppy.py`
 
 Quand le diagnostic initial reste bloqué (lecteur vu mais tout échoue), ce
