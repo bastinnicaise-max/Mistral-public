@@ -259,6 +259,10 @@ advice() { FOUND=$((FOUND+1)); printf '\033[1;35m[piste %s]\033[0m %s\n' "$1" "$
 ALL="$ERR_ALL
 $DMESG_APRES"
 
+if echo "$ALL" | grep -qiE "could not read boot sector|can't read superblock|unable to read superblock|read_super_block"; then
+  advice 7 "les commandes passent et les lectures sont bien tentées, mais aucun secteur ne se décode : si la disquette est NEUVE, elle n'est très probablement pas formatée — une disquette non formatée donne exactement ces erreurs, et aucun montage n'est possible dessus. Formatez-la : « superformat /dev/fd0 » (fdutils, ~1 min 30) ou sur une autre machine, puis réessayez le montage. Si une disquette déjà formatée donne les mêmes erreurs : têtes sales (disquette de nettoyage) ou disquette HS."
+fi
+
 if echo "$ALL" | grep -qi "no floppy controllers\|pas de contrôleur"; then
   advice 1 "le noyau ne trouve pas de contrôleur : vérifiez dans le BIOS (F2/Suppr au démarrage) que « Onboard/Floppy Disk Controller » est sur Enabled et le lecteur sur 1.44M/3.5\" ; côté matériel, vérifiez la nappe (le fil rouge côté alimentation) et les deux prises."
 fi
