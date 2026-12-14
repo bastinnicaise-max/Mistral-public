@@ -18,8 +18,9 @@
       python3 music_tui.py --open chanson_compact.txt
       python3 music_tui.py --silent            # édition sans audio
 
-  Audio : aucun module à installer. Le mix 8 bits est envoyé à aplay (ALSA),
-  sinon pacat (PulseAudio), sinon play (SoX), sinon ffplay. Si un lecteur meurt
+  Audio : aucun module à installer. Le mix 8 bits est envoyé à pacat
+  (PulseAudio), sinon aplay (ALSA, avec un petit tampon pour éviter le délai
+  de démarrage), sinon play (SoX), sinon ffplay. Si un lecteur meurt
   (périphérique occupé…) le suivant prend le relais, et une nouvelle tentative
   a lieu toutes les 3 s — le message d'état le signale. --audio aplay force un
   lecteur. Sans aucun des quatre, le programme tourne en mode muet (tout le
@@ -212,12 +213,21 @@ def human_size(n):
 
 
 # ═══════════════════════════════════════════ audio temps réel ═════════════
+# Lecteurs essayés dans cet ordre. Pour aplay on impose un petit tampon :
+# par défaut ALSA attend que son tampon (~500 ms) soit plein avant de
+# commencer à jouer — c'est ce qui fait « 5 notes d'avance » au démarrage.
 BACKEND_CMDS = (
-    ('aplay', lambda sr: ['aplay', '-q', '-f', 'U8', '-c', '1', '-r', str(sr), '-t', 'raw', '-']),
     ('pacat', lambda sr: ['pacat', '--raw', '--format=u8', '--rate=%d' % sr, '--channels=1', '--latency-msec=40', '-']),
+    ('aplay', lambda sr: ['aplay', '-q', '-f', 'U8', '-c', '1', '-r', str(sr), '-t', 'raw',
+                          '--buffer-size=1024', '--period-size=256', '-']),
     ('play', lambda sr: ['play', '-q', '-t', 'u8', '-c', '1', '-r', str(sr), '-']),
-    ('ffplay', lambda sr: ['ffplay', '-nodisp', '-loglevel', 'quiet', '-f', 'u8', '-ar', str(sr), '-ac', '1', '-i', '-']),
+    ('ffplay', lambda sr: ['ffplay', '-nodisp', '-loglevel', 'quiet', '-fflags', 'nobuffer',
+                           '-probesize', '32', '-analyzeduration', '0', '-f', 'u8',
+                           '-ar', str(sr), '-ac', '1', '-i', '-']),
 )
+# Ce qu'on écrit d'un coup au démarrage d'un flux, pour remplir tout de suite
+# le seuil de démarrage du lecteur (0 si le lecteur démarre sans seuil).
+BACKEND_PREROLL = {'aplay': 1102, 'play': 441, 'ffplay': 441, 'pacat': 0}
 
 
 class AudioBackend:
@@ -371,10 +381,14 @@ class Mixer:
                     self.streaming = True
                     self.stream_t0 = now
                     self.stream_pos = 0
-                allowed = int((now - self.stream_t0) * self.sr)
-                n = min(allowed - self.stream_pos, blk)
-                if n < 16:
-                    continue
+                    n = BACKEND_PREROLL.get(self.out.name, 441)
+                    if n < 16:
+                        continue
+                else:
+                    allowed = int((now - self.stream_t0) * self.sr)
+                    n = min(allowed - self.stream_pos, blk)
+                    if n < 16:
+                        continue
                 if self.playing:
                     while self.ev_i < len(self.events) and self.events[self.ev_i][0] * self.sr <= self.stream_pos + n:
                         key = self.events[self.ev_i][1]

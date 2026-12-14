@@ -21,10 +21,12 @@ python3 music_tui.py --open chanson_compact.txt      # charger un code directeme
 python3 music_tui.py --silent                        # édition sans audio
 ```
 
-Audio : le mix 8 bits est envoyé à `aplay` (ALSA), sinon `pacat` (PulseAudio), sinon `play`
-(SoX), sinon `ffplay`. Si un lecteur meurt (périphérique occupé…), le suivant prend le
-relais et une nouvelle tentative a lieu toutes les 3 s — le message d'état le signale.
-`--audio aplay` force un lecteur. Sans aucun des quatre, mode muet (tout le reste marche).
+Audio : le mix 8 bits est envoyé à `pacat` (PulseAudio), sinon `aplay` (ALSA — avec un
+petit tampon imposé, sinon ALSA attend ~500 ms avant de jouer et les premières notes
+sortent en retard), sinon `play` (SoX), sinon `ffplay`. Si un lecteur meurt (périphérique
+occupé…), le suivant prend le relais et une nouvelle tentative a lieu toutes les 3 s —
+le message d'état le signale. `--audio aplay` force un lecteur. Sans aucun des quatre,
+mode muet (tout le reste marche).
 Les `.wav` du dossier sont lus directement (8 ou 16 bits, mono ou stéréo, tout taux) ;
 pas besoin de les convertir, sauf pour la disquette.
 
