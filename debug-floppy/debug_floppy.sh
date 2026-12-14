@@ -177,7 +177,7 @@ if command -v setfdprm >/dev/null 2>&1 && [ -e /dev/fd0 ]; then
     ok "lecture OK en géométrie 1440"
   else
     note "réessai en forçant la géométrie 720 Ko (disquette DD dans lecteur HD)…"
-    setfdprm /dev/fd0 720/720 dd 2>&1 || true
+    setfdprm /dev/fd0 720/720 2>&1 || true
     if timeout 60 dd if=/dev/fd0 of=/dev/null bs=512 count=1 2>&1; then
       ok "lecture OK en géométrie 720 — la disquette est une 720 Ko (DD) !"
       ERR_ALL="$ERR_ALL
@@ -267,6 +267,9 @@ if echo "$ALL" | grep -qiE "drive not ready|no disk|absent or changed|door open|
 fi
 if echo "$ALL" | grep -qiE "error 10|Aucun périphérique ou adresse|not a valid block device"; then
   advice 2 "le lecteur déclare « pas de disquette » (open renvoie ENXIO) alors que le contrôleur et le lecteur sont bien détectés : signal media-change bloqué ou lecteur muet. Dans l'ordre : (1) réessayez avec une autre disquette connue en bon état, bien enfoncée, porte bien fermée ; (2) observez le voyant du lecteur pendant un essai de montage — allumé en FIXE = nappe à l'envers ou prise sur le mauvais connecteur (le connecteur après le pli de la nappe = lecteur B:), retournez ou décalez la prise ; voyant qui clignote = le lecteur reçoit les commandes mais ne lit pas ; voyant jamais allumé = nappe/alimentation/lecteur HS ; (3) têtes sales → disquette de nettoyage ; (4) apt install fdutils puis relancez ce script pour floppycontrol."
+fi
+if echo "$ALL" | grep -qiE "probe failed|disk removed during i/o"; then
+  advice 6 "le lecteur reçoit les commandes mais ne termine JAMAIS un déplacement de tête (« probe failed » répétés) ou prétend que la disquette disparaît (« disk removed during i/o ») alors qu'elle est dedans : moteur grippé ou non alimenté, nappe mal enfoncée (broche tordue), ou lecteur HS. Dans l'ordre : (1) vérifiez le connecteur d'alimentation 4 broches du lecteur, bien enfoncé ; (2) écoutez pendant un essai de montage — le moteur doit ronronner et la tête bouger ; silence total = alimentation/moteur/lecteur HS ; (3) réenfoncez la nappe des deux côtés, inspectez les broches tordues, essayez l'autre connecteur de la nappe (en gardant l'orientation qui fait clignoter le voyant) ; (4) lecteur très ancien jamais utilisé : le mécanisme peut être grippé — lecteur démonté, faire bouger doucement la tête le long de la barre de guidage ; (5) si le moteur tourne mais échec quand même : lecteur HS, remplacer (ou lecteur floppy USB sur cette antiX)."
 fi
 if echo "$ALL" | grep -qiE "I/O error|media error|end_request|blk_update"; then
   advice 3 "erreurs d'E/S en lecture : têtes sales (nettoyage avec disquette de nettoyage), disquette abîmée ou démagnétisée, ou mauvais format (720 Ko lue comme 1.44 Mo). Essayez une autre disquette fraîchement formatée sur une autre machine."
