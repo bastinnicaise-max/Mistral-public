@@ -338,6 +338,27 @@ def fmt_eta(seconds):
     return f"ETA {minutes:02d}:{sec:02d}"
 
 
+def speed_at(samples, t_cursor):
+    """
+    Vitesse à l'instant t_cursor : interpolée entre les deux échantillons
+    qui l'encadrent, ou échantillon le plus proche si t_cursor est hors
+    de la plage couverte. Retourne (instant retenu, vitesse) ou (None, None).
+    """
+    if not samples:
+        return None, None
+    if t_cursor >= samples[-1][0]:
+        return samples[-1]
+    if t_cursor <= samples[0][0]:
+        return samples[0]
+    for (t0, s0), (t1, s1) in zip(samples, samples[1:]):
+        if t0 <= t_cursor <= t1:
+            if t1 == t0:
+                return t1, s1
+            f = (t_cursor - t0) / (t1 - t0)
+            return t_cursor, s0 + (s1 - s0) * f
+    return samples[-1]
+
+
 def run_ytdlp(cmd_base, url, dest_path, episode_number,
               on_output=None, on_progress=None, stop_event=None):
     filename = f"{episode_number:04d}.mp4"
@@ -724,12 +745,13 @@ def run_gui(cmd_base):
             if not samples:
                 texte = "Aucune donnée de vitesse"
             else:
-                def x_of(sample):
-                    t, _ = sample
-                    return pad_l + (1 - (now - t) / SPEED_WINDOW_SECONDS) * chart_w
-
-                t, s = min(samples, key=lambda sample: abs(x_of(sample) - mx))
-                age = max(0, now - t)
+                # Position temporelle du curseur dans la fenêtre de 60 s :
+                # l'âge affiché dépend uniquement de la position de la souris,
+                # donc il reste stable au lieu de sauter entre deux points.
+                frac = (mx - pad_l) / chart_w
+                t_cursor = now - frac * SPEED_WINDOW_SECONDS
+                t, s = speed_at(samples, t_cursor)
+                age = max(0.0, now - t)
                 texte = f"{fmt_speed(s)} — il y a {age:.0f} s"
 
             item = canvas.create_text(0, 0, text=texte, anchor="nw",
