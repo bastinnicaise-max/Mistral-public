@@ -758,11 +758,14 @@ def run_gui(cmd_base):
             if not samples:
                 texte = "Aucune donnée de vitesse"
             else:
-                # Position temporelle du curseur dans la fenêtre de 60 s :
-                # l'âge affiché dépend uniquement de la position de la souris,
+                # Position temporelle du curseur dans la fenêtre de 60 s.
+                # Sens de la courbe : le présent à droite, le passé à gauche,
+                # donc l'âge décroît quand la souris va vers la droite.
+                # L'âge affiché dépend uniquement de la position de la souris,
                 # donc il reste stable au lieu de sauter entre deux points.
                 frac = (mx - pad_l) / chart_w
-                t_cursor = now - frac * SPEED_WINDOW_SECONDS
+                age_cursor = (1.0 - frac) * SPEED_WINDOW_SECONDS
+                t_cursor = now - age_cursor
                 t, s = speed_at(samples, t_cursor)
                 age = max(0.0, now - t)
                 texte = f"{fmt_speed(s)} — il y a {age:.0f} s"
@@ -834,10 +837,10 @@ def run_gui(cmd_base):
                                text=fmt_speed(max_speed), fill="#aaaaaa",
                                font=("TkDefaultFont", 8))
             canvas.create_text(pad_l - 6, baseline, anchor="e",
-                               text="0", fill="#aaaaaa",
+                               text="60 s", fill="#888888",
                                font=("TkDefaultFont", 8))
             canvas.create_text(pad_l + chart_w, baseline + 10, anchor="e",
-                               text="60 s", fill="#888888",
+                               text="0", fill="#888888",
                                font=("TkDefaultFont", 8))
 
             self._draw_speed_tooltip(canvas, w, now, samples,
