@@ -665,7 +665,6 @@ def run_gui(cmd_base):
             self.messages.put(("call", fn))
 
         def _poll_messages(self):
-            progress_received = False
             try:
                 while True:
                     kind, payload = self.messages.get_nowait()
@@ -678,13 +677,13 @@ def run_gui(cmd_base):
                         payload()
                     elif kind == "progress":
                         self._handle_progress(payload)
-                        progress_received = True
                     elif kind == "episode_done":
                         self._handle_episode_done(payload)
             except queue.Empty:
                 pass
-            if progress_received or self.speed_samples:
-                self._draw_speed_chart()
+            # Redessin systématique : la courbe défile, vieillit et laisse
+            # place à « En attente de données… » quand il n'y a plus rien.
+            self._draw_speed_chart()
             self.root.after(100, self._poll_messages)
 
         def set_busy(self, busy):
@@ -1022,6 +1021,8 @@ def run_gui(cmd_base):
                 def do():
                     self.current_var.set(f"Épisode {ep} : démarrage…")
                     self.bar_current["value"] = 0
+                    # Nouvel épisode : le graphique repart de zéro
+                    self.speed_samples = []
                 self._call(do)
 
             def on_progress(prog):
