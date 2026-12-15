@@ -318,15 +318,15 @@ def parse_ytdlp_progress(line):
     }
 
 
-def fmt_speed(bytes_per_s):
+def fmt_speed(bytes_per_s, decimals=2):
     if bytes_per_s is None:
         return "?"
     value = float(bytes_per_s)
     for unit in ("B", "KiB", "MiB", "GiB"):
         if value < 1024 or unit == "GiB":
-            return f"{value:.2f} {unit}/s"
+            return f"{value:.{decimals}f} {unit}/s"
         value /= 1024
-    return f"{value:.2f} GiB/s"
+    return f"{value:.{decimals}f} GiB/s"
 
 
 def fmt_size(num_bytes):
@@ -833,9 +833,11 @@ def run_gui(cmd_base):
 
             canvas.create_line(pad_l, baseline, pad_l + chart_w, baseline,
                                fill="#555555")
-            canvas.create_text(pad_l - 6, pad_t, anchor="e",
-                               text=fmt_speed(max_speed), fill="#aaaaaa",
-                               font=("TkDefaultFont", 8))
+            # Max de l'axe : dessiné dans le graphique (et non à gauche du
+            # tracé) pour ne jamais dépasser du canvas, arrondi à 1 décimale.
+            canvas.create_text(pad_l + 6, pad_t + 2, anchor="w",
+                               text=fmt_speed(max_speed, decimals=1),
+                               fill="#aaaaaa", font=("TkDefaultFont", 8))
             canvas.create_text(pad_l - 6, baseline, anchor="e",
                                text="60 s", fill="#888888",
                                font=("TkDefaultFont", 8))
