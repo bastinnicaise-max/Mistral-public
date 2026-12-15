@@ -597,7 +597,8 @@ def run_gui(cmd_base):
 
             self.speed_canvas = tk.Canvas(prog_frame, height=110,
                                           background="#1e1e1e",
-                                          highlightthickness=0)
+                                          highlightthickness=0,
+                                          cursor="crosshair")
             self.speed_canvas.grid(row=2, column=0, sticky="ew")
             self.speed_canvas.bind("<Motion>", self._on_speed_hover)
             self.speed_canvas.bind("<Leave>", self._on_speed_leave)
@@ -717,16 +718,19 @@ def run_gui(cmd_base):
                 return
             mx, my = self.mouse_pos
             chart_w = w - pad_l - pad_r
-            if not (pad_l <= mx <= pad_l + chart_w) or not samples:
+            if not (pad_l <= mx <= pad_l + chart_w):
                 return
 
-            def x_of(sample):
-                t, _ = sample
-                return pad_l + (1 - (now - t) / SPEED_WINDOW_SECONDS) * chart_w
+            if not samples:
+                texte = "Aucune donnée de vitesse"
+            else:
+                def x_of(sample):
+                    t, _ = sample
+                    return pad_l + (1 - (now - t) / SPEED_WINDOW_SECONDS) * chart_w
 
-            t, s = min(samples, key=lambda sample: abs(x_of(sample) - mx))
-            age = max(0, now - t)
-            texte = f"{fmt_speed(s)} — il y a {age:.0f} s"
+                t, s = min(samples, key=lambda sample: abs(x_of(sample) - mx))
+                age = max(0, now - t)
+                texte = f"{fmt_speed(s)} — il y a {age:.0f} s"
 
             item = canvas.create_text(0, 0, text=texte, anchor="nw",
                                       fill="#dddddd",
@@ -768,6 +772,8 @@ def run_gui(cmd_base):
                     pad_l + chart_w / 2, pad_t + chart_h / 2,
                     text="En attente de données de vitesse…",
                     fill="#888888", font=("TkDefaultFont", 9))
+                self._draw_speed_tooltip(canvas, w, now, samples,
+                                         pad_l, pad_r, pad_t, pad_b)
                 return
 
             max_speed = max(s for _, s in samples) or 1.0
