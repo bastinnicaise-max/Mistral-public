@@ -301,16 +301,18 @@ def parse_ytdlp_progress(line):
     if not m:
         return None
 
-    speed = eta = None
+    speed = size = eta = None
     if m.group("speed"):
         speed = float(m.group("speed")) * UNIT_TO_BYTES[m.group("speed_unit")]
     if m.group("eta") and m.group("eta").lower() != "unknown":
         eta = 0
         for part in m.group("eta").split(":"):
             eta = eta * 60 + int(part)
+    size = float(m.group("size")) * UNIT_TO_BYTES[m.group("size_unit")]
 
     return {
         "pct": float(m.group("pct")),
+        "size": size,
         "speed": speed,
         "eta": eta,
     }
@@ -325,6 +327,17 @@ def fmt_speed(bytes_per_s):
             return f"{value:.2f} {unit}/s"
         value /= 1024
     return f"{value:.2f} GiB/s"
+
+
+def fmt_size(num_bytes):
+    if num_bytes is None:
+        return "?"
+    value = float(num_bytes)
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if value < 1024 or unit == "GiB":
+            return f"{value:.2f} {unit}"
+        value /= 1024
+    return f"{value:.2f} GiB"
 
 
 def fmt_eta(seconds):
@@ -713,7 +726,8 @@ def run_gui(cmd_base):
                 self.speed_samples.append((time.monotonic(), speed))
             self.bar_current["value"] = prog["pct"]
             self.current_var.set(
-                f"Épisode {prog['episode']} : {prog['pct']:.1f} % — "
+                f"Épisode {prog['episode']} : {prog['pct']:.1f} % "
+                f"de {fmt_size(prog.get('size'))} — "
                 f"{fmt_speed(speed)} — {fmt_eta(prog.get('eta'))}")
 
         def _handle_episode_done(self, data):
