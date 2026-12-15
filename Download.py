@@ -508,6 +508,7 @@ def run_gui(cmd_base):
             self.script_dir = Path(__file__).resolve().parent
             self.speed_samples = []   # [(monotonic, octets/s)] sur 60 s
             self.progress_seen = False
+            self.mouse_pos = None     # (x, y) sur le graphique de vitesse
 
             self._build_widgets()
             root.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -598,6 +599,8 @@ def run_gui(cmd_base):
                                           background="#1e1e1e",
                                           highlightthickness=0)
             self.speed_canvas.grid(row=2, column=0, sticky="ew")
+            self.speed_canvas.bind("<Motion>", self._on_speed_hover)
+            self.speed_canvas.bind("<Leave>", self._on_speed_leave)
             ttk.Label(prog_frame, text="Vitesse (60 dernières secondes)",
                       foreground="#555555").grid(row=3, column=0, sticky="w")
 
@@ -699,6 +702,49 @@ def run_gui(cmd_base):
             if not ok:
                 self.log(f"[!] Épisode {ep} non terminé.")
 
+        def _on_speed_hover(self, event):
+            self.mouse_pos = (event.x, event.y)
+            self._draw_speed_chart()
+
+        def _on_speed_leave(self, _event):
+            self.mouse_pos = None
+            self._draw_speed_chart()
+
+        def _draw_speed_tooltip(self, canvas, w, now, samples,
+                                pad_l, pad_r, pad_t, pad_b):
+            """Affiche la vitesse à l'endroit pointé par la souris."""
+            if self.mouse_pos is None:
+                return
+            mx, my = self.mouse_pos
+            chart_w = w - pad_l - pad_r
+            if not (pad_l <= mx <= pad_l + chart_w) or not samples:
+                return
+
+            def x_of(sample):
+                t, _ = sample
+                return pad_l + (1 - (now - t) / SPEED_WINDOW_SECONDS) * chart_w
+
+            t, s = min(samples, key=lambda sample: abs(x_of(sample) - mx))
+            age = max(0, now - t)
+            texte = f"{fmt_speed(s)} — il y a {age:.0f} s"
+
+            item = canvas.create_text(0, 0, text=texte, anchor="nw",
+                                      fill="#dddddd",
+                                      font=("TkDefaultFont", 8))
+            bx, by, bx2, by2 = canvas.bbox(item)
+            tw, th = bx2 - bx, by2 - by
+            x = mx + 10
+            if x + tw + 6 > w:
+                x = mx - tw - 16
+            y = my - th - 14
+            if y < 2:
+                y = my + 14
+            canvas.delete(item)
+            canvas.create_rectangle(x, y, x + tw + 8, y + th + 6,
+                                    fill="#333333", outline="#666666")
+            canvas.create_text(x + 4, y + 3, text=texte, anchor="nw",
+                               fill="#dddddd", font=("TkDefaultFont", 8))
+
         def _draw_speed_chart(self):
             canvas = self.speed_canvas
             canvas.delete("all")
@@ -752,6 +798,9 @@ def run_gui(cmd_base):
             canvas.create_text(pad_l + chart_w, baseline + 10, anchor="e",
                                text="60 s", fill="#888888",
                                font=("TkDefaultFont", 8))
+
+            self._draw_speed_tooltip(canvas, w, now, samples,
+                                     pad_l, pad_r, pad_t, pad_b)
 
         # ----- interactions -----
 
