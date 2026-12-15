@@ -51,6 +51,17 @@ DEFAULT_USER_AGENT = (
 
 RETRY_WAIT_SECONDS = 600
 
+SPEED_WINDOW_SECONDS = 60
+
+UNIT_TO_BYTES = {"B": 1, "KiB": 1024, "MiB": 1024 ** 2, "GiB": 1024 ** 3}
+
+# ex : [download]  45.2% of   12.34MiB at    2.35MiB/s ETA 00:03
+YTDLP_PROGRESS_RE = re.compile(
+    r"\[download\]\s+(?P<pct>[\d.]+)%\s+of\s+~?\s*(?P<size>[\d.]+)(?P<size_unit>KiB|MiB|GiB|B)"
+    r"(?:\s+at\s+(?P<speed>[\d.]+)(?P<speed_unit>KiB|MiB|GiB|B)/s)?"
+    r"(?:\s+ETA\s+(?P<eta>[\d:]+))?"
+)
+
 
 # ---------- UTILITAIRES ----------
 
@@ -281,7 +292,54 @@ def find_ytdlp():
         return None
 
 
-def run_ytdlp(cmd_base, url, dest_path, episode_number, on_output=None):
+def parse_ytdlp_progress(line):
+    """
+    Extrait la progression d'une ligne yt-dlp.
+    Retourne dict(pct, speed, eta) (speed/eta peuvent être None) ou None.
+    """
+    m = YTDLP_PROGRESS_RE.search(line)
+    if not m:
+        return None
+
+    speed = eta = None
+    if m.group("speed"):
+        speed = float(m.group("speed")) * UNIT_TO_BYTES[m.group("speed_unit")]
+    if m.group("eta") and m.group("eta").lower() != "unknown":
+        eta = 0
+        for part in m.group("eta").split(":"):
+            eta = eta * 60 + int(part)
+
+    return {
+        "pct": float(m.group("pct")),
+        "speed": speed,
+        "eta": eta,
+    }
+
+
+def fmt_speed(bytes_per_s):
+    if bytes_per_s is None:
+        return "?"
+    value = float(bytes_per_s)
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if value < 1024 or unit == "GiB":
+            return f"{value:.2f} {unit}/s"
+        value /= 1024
+    return f"{value:.2f} GiB/s"
+
+
+def fmt_eta(seconds):
+    if seconds is None:
+        return "ETA ?"
+    seconds = int(seconds)
+    minutes, sec = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"ETA {hours:d}:{minutes:02d}:{sec:02d}"
+    return f"ETA {minutes:02d}:{sec:02d}"
+
+
+def run_ytdlp(cmd_base, url, dest_path, episode_number,
+              on_output=None, on_progress=None, stop_event=None):
     filename = f"{episode_number:04d}.mp4"
 
     cmd = cmd_base + [
@@ -291,7 +349,7 @@ def run_ytdlp(cmd_base, url, dest_path, episode_number, on_output=None):
         url,
     ]
 
-    if on_output is None:
+    if on_output is None and on_progress is None:
         proc = subprocess.run(cmd)
         return proc.returncode == 0
 
@@ -306,11 +364,24 @@ def run_ytdlp(cmd_base, url, dest_path, episode_number, on_output=None):
             bufsize=1,
         )
     except OSError as exc:
-        on_output(f"[!] Impossible de lancer yt-dlp : {exc}")
+        if on_output is not None:
+            on_output(f"[!] Impossible de lancer yt-dlp : {exc}")
         return False
 
     for line in proc.stdout:
-        on_output(line.rstrip("\n"))
+        line = line.rstrip("\n")
+        if on_output is not None:
+            on_output(line)
+        if on_progress is not None:
+            prog = parse_ytdlp_progress(line)
+            if prog is not None:
+                prog["episode"] = episode_number
+                on_progress(prog)
+        if stop_event is not None and stop_event.is_set():
+            proc.kill()
+            if on_output is not None:
+                on_output("[!] yt-dlp arrêté.")
+            break
     proc.wait()
 
     return proc.returncode == 0
@@ -325,7 +396,9 @@ def wait_or_stop(seconds, stop_event=None):
 
 
 def download_episodes(analysis, episode_numbers, wanted, dest_path, cmd_base,
-                      log=print, stop_event=None, max_retries=None):
+                      log=print, stop_event=None, max_retries=None,
+                      on_episode_start=None, on_progress=None,
+                      on_episode_done=None):
     """
     Télécharge les épisodes voulus en essayant chaque source dans l'ordre.
     Retourne une liste de tuples (épisode, succès).
@@ -344,6 +417,8 @@ def download_episodes(analysis, episode_numbers, wanted, dest_path, cmd_base,
 
         idx = episode_numbers.index(ep)
         log(f"\n=== Épisode {ep} (index {idx}) ===")
+        if on_episode_start is not None:
+            on_episode_start(ep, idx)
 
         attempts = 0
         while True:
@@ -361,7 +436,8 @@ def download_episodes(analysis, episode_numbers, wanted, dest_path, cmd_base,
                 log(f"Essai avec la liste {list_name}")
                 log(f"Lien : {url}")
 
-                if run_ytdlp(cmd_base, url, dest_path, ep, on_output=log):
+                if run_ytdlp(cmd_base, url, dest_path, ep, on_output=log,
+                             on_progress=on_progress, stop_event=stop_event):
                     log(f"[OK] Épisode {ep} téléchargé")
                     success = True
                     break
@@ -370,17 +446,23 @@ def download_episodes(analysis, episode_numbers, wanted, dest_path, cmd_base,
 
             if success:
                 results.append((ep, True))
+                if on_episode_done is not None:
+                    on_episode_done(ep, True)
                 break
 
             attempts += 1
             if max_retries is not None and attempts >= max_retries:
                 log(f"[!] Épisode {ep} : abandon après {attempts} tentative(s)")
                 results.append((ep, False))
+                if on_episode_done is not None:
+                    on_episode_done(ep, False)
                 break
 
             if stop_event is not None and stop_event.is_set():
                 log(f"[!] Épisode {ep} : arrêt demandé, épisode incomplet.")
                 results.append((ep, False))
+                if on_episode_done is not None:
+                    on_episode_done(ep, False)
                 break
 
             log("Tous les liens ont échoué.")
@@ -390,6 +472,8 @@ def download_episodes(analysis, episode_numbers, wanted, dest_path, cmd_base,
             if not wait_or_stop(RETRY_WAIT_SECONDS, stop_event):
                 log(f"[!] Épisode {ep} : arrêt demandé, épisode incomplet.")
                 results.append((ep, False))
+                if on_episode_done is not None:
+                    on_episode_done(ep, False)
                 break
 
     return results
@@ -422,6 +506,8 @@ def run_gui(cmd_base):
             self.stop_event = threading.Event()
             self.analysis = None
             self.script_dir = Path(__file__).resolve().parent
+            self.speed_samples = []   # [(monotonic, octets/s)] sur 60 s
+            self.progress_seen = False
 
             self._build_widgets()
             root.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -497,6 +583,30 @@ def run_gui(cmd_base):
                                        state="disabled")
             self.btn_stop.pack(side="left", padx=8)
 
+            # ----- progression -----
+            prog_frame = ttk.LabelFrame(main, text="Progression", padding=6)
+            prog_frame.grid(row=10, column=0, sticky="ew", pady=(8, 0))
+            prog_frame.columnconfigure(0, weight=1)
+
+            self.current_var = tk.StringVar(value="Aucun téléchargement en cours.")
+            ttk.Label(prog_frame, textvariable=self.current_var).grid(
+                row=0, column=0, sticky="w")
+            self.bar_current = ttk.Progressbar(prog_frame, maximum=100)
+            self.bar_current.grid(row=1, column=0, sticky="ew", pady=(3, 6))
+
+            self.speed_canvas = tk.Canvas(prog_frame, height=110,
+                                          background="#1e1e1e",
+                                          highlightthickness=0)
+            self.speed_canvas.grid(row=2, column=0, sticky="ew")
+            ttk.Label(prog_frame, text="Vitesse (60 dernières secondes)",
+                      foreground="#555555").grid(row=3, column=0, sticky="w")
+
+            self.overall_var = tk.StringVar(value="Épisodes terminés : 0/0")
+            ttk.Label(prog_frame, textvariable=self.overall_var).grid(
+                row=4, column=0, sticky="w", pady=(6, 0))
+            self.bar_overall = ttk.Progressbar(prog_frame, maximum=100)
+            self.bar_overall.grid(row=5, column=0, sticky="ew", pady=(3, 0))
+
             log_frame = ttk.LabelFrame(main, text="Journal", padding=4)
             log_frame.grid(row=11, column=0, sticky="nsew", pady=(8, 0))
             log_frame.columnconfigure(0, weight=1)
@@ -517,6 +627,7 @@ def run_gui(cmd_base):
             self.messages.put(("call", fn))
 
         def _poll_messages(self):
+            progress_received = False
             try:
                 while True:
                     kind, payload = self.messages.get_nowait()
@@ -527,8 +638,15 @@ def run_gui(cmd_base):
                         self.log_text.configure(state="disabled")
                     elif kind == "call":
                         payload()
+                    elif kind == "progress":
+                        self._handle_progress(payload)
+                        progress_received = True
+                    elif kind == "episode_done":
+                        self._handle_episode_done(payload)
             except queue.Empty:
                 pass
+            if progress_received or self.speed_samples:
+                self._draw_speed_chart()
             self.root.after(100, self._poll_messages)
 
         def set_busy(self, busy):
@@ -549,6 +667,91 @@ def run_gui(cmd_base):
                     self.btn_download.configure(state="normal")
                     self.btn_stop.configure(state="disabled")
             self._call(do)
+
+        # ----- progression -----
+
+        def _reset_progress(self, total):
+            def do():
+                self.speed_samples = []
+                self.progress_seen = False
+                self.current_var.set("Aucun téléchargement en cours.")
+                self.bar_current["value"] = 0
+                self.overall_var.set(f"Épisodes terminés : 0/{total}")
+                self.bar_overall["value"] = 0
+                self._draw_speed_chart()
+            self._call(do)
+
+        def _handle_progress(self, prog):
+            self.progress_seen = True
+            speed = prog.get("speed")
+            if speed is not None:
+                self.speed_samples.append((time.monotonic(), speed))
+            self.bar_current["value"] = prog["pct"]
+            self.current_var.set(
+                f"Épisode {prog['episode']} : {prog['pct']:.1f} % — "
+                f"{fmt_speed(speed)} — {fmt_eta(prog.get('eta'))}")
+
+        def _handle_episode_done(self, data):
+            ep, ok, done, total = data
+            self.overall_var.set(f"Épisodes terminés : {done}/{total}")
+            if total > 0:
+                self.bar_overall["value"] = done / total * 100
+            if not ok:
+                self.log(f"[!] Épisode {ep} non terminé.")
+
+        def _draw_speed_chart(self):
+            canvas = self.speed_canvas
+            canvas.delete("all")
+            w = canvas.winfo_width()
+            h = canvas.winfo_height()
+            if w < 40 or h < 40:
+                return
+
+            now = time.monotonic()
+            cutoff = now - SPEED_WINDOW_SECONDS
+            self.speed_samples = [(t, s) for t, s in self.speed_samples
+                                  if t >= cutoff]
+
+            pad_l, pad_r, pad_t, pad_b = 52, 12, 12, 20
+            chart_w = w - pad_l - pad_r
+            chart_h = h - pad_t - pad_b
+
+            samples = self.speed_samples
+            if len(samples) < 2:
+                canvas.create_text(
+                    pad_l + chart_w / 2, pad_t + chart_h / 2,
+                    text="En attente de données de vitesse…",
+                    fill="#888888", font=("TkDefaultFont", 9))
+                return
+
+            max_speed = max(s for _, s in samples) or 1.0
+
+            points = []
+            for t, s in samples:
+                x = pad_l + (1 - (now - t) / SPEED_WINDOW_SECONDS) * chart_w
+                y = pad_t + chart_h - (s / max_speed) * chart_h
+                points.extend((x, y))
+
+            baseline = pad_t + chart_h
+            first_x = points[0]
+            last_x = points[-2]
+            canvas.create_polygon(
+                [first_x, baseline] + points + [last_x, baseline],
+                fill="#204060", outline="")
+            canvas.create_line(
+                points, fill="#4fc3f7", width=2, smooth=True)
+
+            canvas.create_line(pad_l, baseline, pad_l + chart_w, baseline,
+                               fill="#555555")
+            canvas.create_text(pad_l - 6, pad_t, anchor="e",
+                               text=fmt_speed(max_speed), fill="#aaaaaa",
+                               font=("TkDefaultFont", 8))
+            canvas.create_text(pad_l - 6, baseline, anchor="e",
+                               text="0", fill="#aaaaaa",
+                               font=("TkDefaultFont", 8))
+            canvas.create_text(pad_l + chart_w, baseline + 10, anchor="e",
+                               text="60 s", fill="#888888",
+                               font=("TkDefaultFont", 8))
 
         # ----- interactions -----
 
@@ -708,6 +911,8 @@ def run_gui(cmd_base):
                 return
 
             self.log(f"\nÉpisodes sélectionnés : {wanted}")
+            disponibles = [ep for ep in wanted if ep in episode_numbers]
+            self._reset_progress(len(disponibles))
             self.stop_event.clear()
             self.set_downloading(True)
 
@@ -718,10 +923,31 @@ def run_gui(cmd_base):
             ).start()
 
         def _download_worker(self, analysis, episode_numbers, wanted, dest_path):
+            state = {"done": 0,
+                     "total": len([ep for ep in wanted
+                                   if ep in episode_numbers])}
+
+            def on_episode_start(ep, idx):
+                def do():
+                    self.current_var.set(f"Épisode {ep} : démarrage…")
+                    self.bar_current["value"] = 0
+                self._call(do)
+
+            def on_progress(prog):
+                self.messages.put(("progress", prog))
+
+            def on_episode_done(ep, ok):
+                state["done"] += 1
+                self.messages.put(("episode_done",
+                                   (ep, ok, state["done"], state["total"])))
+
             try:
                 results = download_episodes(
                     analysis, episode_numbers, wanted, dest_path, cmd_base,
                     log=self.log, stop_event=self.stop_event,
+                    on_episode_start=on_episode_start,
+                    on_progress=on_progress,
+                    on_episode_done=on_episode_done,
                 )
                 echecs = [ep for ep, ok in results if not ok]
                 if echecs:

@@ -32,6 +32,10 @@ Interface graphique (par défaut quand tkinter est disponible) :
 python Download.py
 ```
 
+En mode graphique : graphique de la vitesse sur les 60 dernières secondes,
+barre de progression de la vidéo en cours avec ETA, et barre globale des
+épisodes terminés.
+
 Mode console interactif (interface graphique désactivée) :
 
 ```bash
