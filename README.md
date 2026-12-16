@@ -72,9 +72,14 @@ cours avec taille finale et ETA, et barre globale des épisodes terminés.
 
 ### Appel depuis un autre script
 
-Si tous les paramètres nécessaires sont fournis, le script démarre
-immédiatement, sans aucune question. Code retour : 0 si tout a réussi, 1 si
-au moins un épisode a échoué.
+Avec `--cli` : si tous les paramètres nécessaires sont fournis, le script
+démarre immédiatement, sans aucune question. Code retour : 0 si tout a
+réussi, 1 si au moins un épisode a échoué.
+
+Sans `--cli` (si tkinter est disponible) : la fenêtre s'ouvre avec les
+champs déjà remplis depuis les paramètres (fichier/url, dossier, épisodes,
+début, fin) et l'analyse de la source est lancée automatiquement — un clic
+sur « Télécharger » suffit ensuite.
 
 ```bash
 # Fichier fourni, dossier fourni, tous les épisodes (numérotation auto via epsAS)
