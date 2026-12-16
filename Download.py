@@ -80,15 +80,22 @@ def fix_vidmoly_domains(link_lists):
             link_lists[name] = [url.replace(old, new) for url in links]
 
 
-def parse_episode_selection(text):
+def parse_episode_selection(text, universe=None):
     """
     "390"
     "256-362"
     "225,227-369"
+    "all" (tous les épisodes disponibles, voir universe)
     -> list[int] triée
     """
     if not text or not text.strip():
         return []
+
+    if text.strip().lower() in ("all", "tout", "tous"):
+        if universe is None:
+            raise ValueError(
+                "« all » nécessite de connaître les épisodes disponibles.")
+        return sorted(set(universe))
 
     episodes = set()
     parts = re.sub(r"\s+", "", text).split(",")
@@ -603,7 +610,7 @@ def run_gui(cmd_base):
             self.first_var.trace_add("write", lambda *_: self._update_range_label())
             self.last_var.trace_add("write", lambda *_: self._update_range_label())
 
-            ttk.Label(main, text="Épisodes à télécharger (ex : 225, 227-369) :").grid(
+            ttk.Label(main, text="Épisodes à télécharger (ex : 225, 227-369 ou 'all') :").grid(
                 row=7, column=0, sticky="w")
             self.sel_var = tk.StringVar()
             ttk.Entry(main, textvariable=self.sel_var).grid(
@@ -998,7 +1005,8 @@ def run_gui(cmd_base):
                 last = (self._int_or_none(self.last_var.get())
                         if str(self.last_entry.cget("state")) == "normal" else None)
                 episode_numbers = resolve_episode_numbers(analysis, first, last)
-                wanted = parse_episode_selection(self.sel_var.get())
+                wanted = parse_episode_selection(self.sel_var.get(),
+                                                 universe=episode_numbers)
                 if not wanted:
                     raise ValueError("Aucun épisode sélectionné.")
             except ValueError as exc:
@@ -1108,14 +1116,20 @@ def run_cli(args, cmd_base):
         if analysis.numbering_mode == "auto":
             episode_numbers = analysis.episode_numbers
         elif analysis.numbering_mode == "count":
-            print(f"\n{analysis.episode_count} épisode(s) trouvés dans les listes.")
-            first = int(input("Numéro de début : "))
+            if args.debut is not None:
+                first = args.debut
+            else:
+                print(f"\n{analysis.episode_count} épisode(s) trouvés dans les listes.")
+                first = int(input("Numéro de début : "))
             episode_numbers = resolve_episode_numbers(analysis, first=first)
             print(f"Numérotation : {first} à {episode_numbers[-1]} "
                   f"({len(episode_numbers)} épisodes)")
         else:
-            first = int(input("Numéro de début : "))
-            last = int(input("Numéro de fin : "))
+            if args.debut is not None and args.fin is not None:
+                first, last = args.debut, args.fin
+            else:
+                first = int(input("Numéro de début : "))
+                last = int(input("Numéro de fin : "))
             episode_numbers = resolve_episode_numbers(analysis, first=first, last=last)
             print(f"Numérotation : {first} à {last} "
                   f"({len(episode_numbers)} épisodes)")
@@ -1125,9 +1139,9 @@ def run_cli(args, cmd_base):
     print(f"\nÉpisodes disponibles : {min(episode_numbers)} à {max(episode_numbers)} "
           f"({len(episode_numbers)} épisodes)")
     print("Détail :", ", ".join(str(n) for n in episode_numbers))
-    selection = args.episodes or input("\nQuels épisodes télécharger ? ")
+    selection = args.episodes or input("\nQuels épisodes télécharger ? ('all' = tout) ")
     try:
-        wanted = parse_episode_selection(selection)
+        wanted = parse_episode_selection(selection, universe=episode_numbers)
     except ValueError as exc:
         sys.exit(f"Sélection invalide : {exc}")
     if not wanted:
@@ -1135,6 +1149,7 @@ def run_cli(args, cmd_base):
 
     print("\nÉpisodes sélectionnés :", wanted)
 
+    results = []
     try:
         results = download_episodes(
             analysis, episode_numbers, wanted, dest_path, cmd_base,
@@ -1147,6 +1162,7 @@ def run_cli(args, cmd_base):
         print("\n[!] Interruption par l'utilisateur.")
 
     print("\n=== Terminé ===")
+    return results
 
 
 # ---------- PROGRAMME PRINCIPAL ----------
@@ -1167,7 +1183,13 @@ def main():
                         help="fichier local .js/.html à analyser à la place de l'URL "
                              "(mode console)")
     parser.add_argument("--episodes", help="sélection d'épisodes, ex : 225,227-369 "
-                                           "(mode console)")
+                                           "ou 'all' pour tout prendre (mode console)")
+    parser.add_argument("--debut", "--first", dest="debut", type=int,
+                        help="numéro du premier épisode quand la numérotation doit "
+                             "être précisée (mode console)")
+    parser.add_argument("--fin", "--last", dest="fin", type=int,
+                        help="numéro du dernier épisode pour la numérotation "
+                             "début/fin (mode console)")
     parser.add_argument("--max-retries", type=int, default=None,
                         help="nombre maximum de tentatives par épisode "
                              "(défaut : illimité, comme la version d'origine)")
@@ -1189,7 +1211,9 @@ def main():
         sys.exit("Le module 'requests' est manquant. "
                  "Installe-le avec : pip install requests")
 
-    run_cli(args, cmd_base)
+    results = run_cli(args, cmd_base)
+    if any(not ok for _, ok in results):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

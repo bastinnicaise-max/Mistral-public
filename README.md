@@ -32,10 +32,6 @@ Interface graphique (par défaut quand tkinter est disponible) :
 python Download.py
 ```
 
-En mode graphique : graphique de la vitesse sur les 60 dernières secondes,
-barre de progression de la vidéo en cours avec ETA, et barre globale des
-épisodes terminés.
-
 Mode console interactif (interface graphique désactivée) :
 
 ```bash
@@ -55,8 +51,8 @@ Analyser un fichier local (code source JS/HTML copié depuis le navigateur,
 python Download.py --cli --fichier page.js
 ```
 
-En interface graphique, colle le contenu via un fichier avec le bouton
-« Fichier… » à côté du champ lien.
+En interface graphique, le champ lien accepte aussi un fichier et le bouton
+« Fichier… » ouvre un sélecteur.
 
 Options :
 
@@ -65,12 +61,48 @@ Options :
 | `--cli`, `--no-gui` | Désactive l'interface graphique, force le mode console |
 | `--gui` | Force l'interface graphique (retour au mode console si tkinter manque) |
 | `--url`, `--dest`, `--episodes` | Pré-remplit le mode console |
+| `--episodes all` | Télécharge tous les épisodes disponibles (« tout »/« tous » acceptés ; marche aussi en GUI) |
 | `--fichier`, `--file` | Analyse un fichier local (.js/.html/.txt) au lieu d'une URL |
+| `--debut`, `--fin` | Numéros de premier/dernier épisode quand la numérotation doit être précisée |
 | `--max-retries N` | Limite le nombre de tentatives par épisode (défaut : illimité, avec 10 min d'attente entre chaque) |
 
-En mode graphique : graphique de la vitesse sur les 60 dernières secondes,
-barre de progression de la vidéo en cours avec ETA, et barre globale des
-épisodes terminés.
+En mode graphique : graphique de la vitesse sur les 60 dernières secondes
+(présent à droite, infobulle au survol), barre de progression de la vidéo en
+cours avec taille finale et ETA, et barre globale des épisodes terminés.
+
+### Appel depuis un autre script
+
+Si tous les paramètres nécessaires sont fournis, le script démarre
+immédiatement, sans aucune question. Code retour : 0 si tout a réussi, 1 si
+au moins un épisode a échoué.
+
+```bash
+# Fichier fourni, dossier fourni, tous les épisodes (numérotation auto via epsAS)
+python Download.py --cli --fichier page.js --dest /chemin/épisodes --episodes all
+
+# Numérotation à préciser : épisode de départ fourni
+python Download.py --cli --fichier page.js --dest /chemin/épisodes --debut 100 --episodes all
+
+# Numérotation début/fin fournie
+python Download.py --cli --url "https://..." --dest /chemin/épisodes --debut 225 --fin 369
+```
+
+Depuis Python :
+
+```python
+import subprocess
+
+proc = subprocess.run([
+    "python", "Download.py", "--cli",
+    "--fichier", "page.js",
+    "--dest", "/chemin/épisodes",
+    "--debut", "100",
+    "--episodes", "all",
+    "--max-retries", "3",
+])
+if proc.returncode != 0:
+    print("Au moins un épisode a échoué")
+```
 
 ### Corrections par rapport à la version d'origine
 
