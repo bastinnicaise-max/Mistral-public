@@ -535,9 +535,9 @@ def gui_disponible():
     return tk is not None
 
 
-def run_gui(cmd_base):
+def run_gui(cmd_base, args=None):
     class TelechargeurApp:
-        def __init__(self, root):
+        def __init__(self, root, args=None):
             self.root = root
             root.title("Téléchargeur multi-sources yt-dlp")
             root.geometry("800x680")
@@ -552,8 +552,29 @@ def run_gui(cmd_base):
             self.mouse_pos = None     # (x, y) sur le graphique de vitesse
 
             self._build_widgets()
+            self._apply_cli_args(args)
             root.protocol("WM_DELETE_WINDOW", self.on_close)
             root.after(100, self._poll_messages)
+
+        def _apply_cli_args(self, args):
+            """Pré-remplit les champs avec les paramètres de la ligne de
+            commande, puis lance l'analyse si une source est fournie."""
+            if args is None:
+                return
+            if getattr(args, "fichier", None):
+                self.url_var.set(args.fichier)
+            elif getattr(args, "url", None):
+                self.url_var.set(args.url)
+            if getattr(args, "dest", None):
+                self.dest_var.set(args.dest)
+            if getattr(args, "episodes", None):
+                self.sel_var.set(args.episodes)
+            if getattr(args, "debut", None) is not None:
+                self.first_var.set(str(args.debut))
+            if getattr(args, "fin", None) is not None:
+                self.last_var.set(str(args.fin))
+            if self.url_var.get().strip():
+                self.on_analyse()
 
         # ----- construction de l'interface -----
 
@@ -1073,7 +1094,7 @@ def run_gui(cmd_base):
             self.root.destroy()
 
     root = tk.Tk()
-    TelechargeurApp(root)
+    TelechargeurApp(root, args)
     root.mainloop()
 
 
@@ -1204,7 +1225,9 @@ def main():
         args.gui = False
 
     if not args.cli and gui_disponible():
-        run_gui(cmd_base)
+        # La GUI s'ouvre avec les champs pré-remplis par les paramètres
+        # (fichier/url, dossier, épisodes, début, fin) et analyse la source.
+        run_gui(cmd_base, args)
         return
 
     if requests is None:
