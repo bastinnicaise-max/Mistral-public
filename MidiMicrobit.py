@@ -99,6 +99,7 @@ def ensure_dependencies():
 ensure_dependencies()
 
 import mido
+from mido.midifiles import midifiles as midi_files
 import serial
 import serial.tools.list_ports
 
@@ -464,15 +465,85 @@ def describe_channel(channel, programs, track_names):
     return label
 
 
+def _read_track_tolerant(infile):
+    """Lit une piste en ignorant les statuts MIDI non définis."""
+
+    track = midi_files.MidiTrack()
+    name, size = midi_files.read_chunk_header(infile)
+
+    if name != b"MTrk":
+        raise OSError("no MTrk header at start of track")
+
+    start = infile.tell()
+    last_status = None
+    pending_delta = 0
+
+    while infile.tell() - start < size:
+        delta = midi_files.read_variable_int(infile) + pending_delta
+        pending_delta = 0
+        status = midi_files.read_byte(infile)
+
+        if status < 0x80:
+            if last_status is None:
+                pending_delta += delta
+                continue
+            peek_data = [status]
+            status = last_status
+        else:
+            peek_data = []
+
+            if status != 0xFF and status in midi_files.SPEC_BY_STATUS:
+                last_status = status
+
+        if status == 0xFF:
+            msg = midi_files.read_meta_message(infile, delta)
+        elif status in (0xF0, 0xF7):
+            msg = midi_files.read_sysex(infile, delta, True)
+        elif status not in midi_files.SPEC_BY_STATUS:
+            last_status = None
+            pending_delta += delta
+            continue
+        else:
+            msg = midi_files.read_message(infile, status, peek_data, delta, True)
+
+        track.append(msg)
+
+    return track
+
+
+def _read_midi_recover(path):
+    """Relit un MIDI en tolérant les statuts inconnus, comme TiMidity."""
+
+    with open(path, "rb") as infile:
+        fmt, track_count, ticks_per_beat = midi_files.read_file_header(infile)
+        mid = mido.MidiFile()
+        mid.type = fmt
+        mid.ticks_per_beat = ticks_per_beat
+
+        for _ in range(track_count):
+            mid.tracks.append(_read_track_tolerant(infile))
+
+    return mid
+
+
 def _read_midi(path):
-    """Lit un MIDI, en corrigeant les octets de données hors plage si nécessaire."""
+    """Lit un MIDI en corrigeant les données et statuts invalides si nécessaire."""
 
     try:
         return mido.MidiFile(str(path))
-    except OSError as e:
-        if "data byte must be in range 0..127" not in str(e):
+    except OSError as error:
+        if "undefined status byte" in str(error):
+            return _read_midi_recover(path)
+
+        if "data byte must be in range 0..127" not in str(error):
             raise
-        return mido.MidiFile(str(path), clip=True)
+
+        try:
+            return mido.MidiFile(str(path), clip=True)
+        except OSError as clipped_error:
+            if "undefined status byte" not in str(clipped_error):
+                raise
+            return _read_midi_recover(path)
 
 
 def analyze_midi(path):
