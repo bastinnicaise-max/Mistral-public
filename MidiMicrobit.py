@@ -32,6 +32,7 @@ Dépendances : pip install mido pyserial
 
 import getpass
 import hashlib
+import io
 import os
 import re
 import shutil
@@ -466,7 +467,7 @@ def describe_channel(channel, programs, track_names):
 
 
 def _read_track_tolerant(infile):
-    """Lit une piste en ignorant les statuts MIDI non définis."""
+    """Lit une piste bornée et indique si `end_of_track` est trouvé."""
 
     track = midi_files.MidiTrack()
     name, size = midi_files.read_chunk_header(infile)
@@ -474,54 +475,83 @@ def _read_track_tolerant(infile):
     if name != b"MTrk":
         raise OSError("no MTrk header at start of track")
 
-    start = infile.tell()
+    end = infile.tell() + size
     last_status = None
     pending_delta = 0
 
-    while infile.tell() - start < size:
-        delta = midi_files.read_variable_int(infile) + pending_delta
-        pending_delta = 0
-        status = midi_files.read_byte(infile)
+    while infile.tell() < end:
+        try:
+            delta = midi_files.read_variable_int(infile) + pending_delta
+            pending_delta = 0
+            status = midi_files.read_byte(infile)
 
-        if status < 0x80:
-            if last_status is None:
+            if status < 0x80:
+                if last_status is None:
+                    pending_delta += delta
+                    continue
+                peek_data = [status]
+                status = last_status
+            else:
+                peek_data = []
+
+                if status != 0xFF and status in midi_files.SPEC_BY_STATUS:
+                    last_status = status
+
+            if status == 0xFF:
+                msg = midi_files.read_meta_message(infile, delta)
+            elif status in (0xF0, 0xF7):
+                msg = midi_files.read_sysex(infile, delta, True)
+            elif status not in midi_files.SPEC_BY_STATUS:
+                last_status = None
                 pending_delta += delta
                 continue
-            peek_data = [status]
-            status = last_status
-        else:
-            peek_data = []
+            else:
+                msg = midi_files.read_message(infile, status, peek_data, delta, True)
 
-            if status != 0xFF and status in midi_files.SPEC_BY_STATUS:
-                last_status = status
+            track.append(msg)
 
-        if status == 0xFF:
-            msg = midi_files.read_meta_message(infile, delta)
-        elif status in (0xF0, 0xF7):
-            msg = midi_files.read_sysex(infile, delta, True)
-        elif status not in midi_files.SPEC_BY_STATUS:
-            last_status = None
-            pending_delta += delta
-            continue
-        else:
-            msg = midi_files.read_message(infile, status, peek_data, delta, True)
+            if msg.type == "end_of_track":
+                return track, True
 
-        track.append(msg)
+        except (EOFError, OSError, ValueError):
+            return track, False
 
-    return track
+    return track, False
 
 
 def _read_midi_recover(path):
     """Relit un MIDI en tolérant les statuts inconnus, comme TiMidity."""
 
-    with open(path, "rb") as infile:
-        fmt, track_count, ticks_per_beat = midi_files.read_file_header(infile)
-        mid = mido.MidiFile()
-        mid.type = fmt
-        mid.ticks_per_beat = ticks_per_beat
+    data = Path(path).read_bytes()
+    infile = io.BytesIO(data)
+    fmt, track_count, ticks_per_beat = midi_files.read_file_header(infile)
+    mid = mido.MidiFile()
+    mid.type = fmt
+    mid.ticks_per_beat = ticks_per_beat
+    partial_tracks = []
 
-        for _ in range(track_count):
-            mid.tracks.append(_read_track_tolerant(infile))
+    for _ in range(track_count):
+        header_pos = infile.tell()
+        name, size = midi_files.read_chunk_header(infile)
+
+        if name != b"MTrk":
+            raise OSError("no MTrk header at start of track")
+
+        end = infile.tell() + size
+        track, complete = _read_track_tolerant(io.BytesIO(data[header_pos:end]))
+
+        if complete:
+            mid.tracks.append(track)
+        elif track:
+            partial_tracks.append(track)
+
+        infile.seek(end)
+
+    if not mid.tracks:
+        mid.tracks = partial_tracks
+
+    if not mid.tracks:
+        raise OSError("no readable MIDI track")
 
     return mid
 
