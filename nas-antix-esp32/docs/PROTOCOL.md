@@ -394,6 +394,22 @@ plusieurs causes mécaniques, toutes corrigées :
    erreur, serveur vivant) au lieu de blocage éternel.
 6. **Écriture du délai de grâce transfert** throttée (1 fois / 30 s au lieu
    d'un commit SQLite par morceau de 4 Mo).
+7. **Résolution mDNS jamais parallèle** : le heartbeat (`/api/hb`) donnait
+   l'URL ESP32 aux navigateurs ; si la carte était injoignable > 15 min,
+   CHAQUE heartbeat déclenchait sa propre résolution `nas-power.local`
+   bloquante (5-20 s) — et les threads hb s'accumulaient sans limite → site
+   entier figé. Désormais : cache mémoire 60 s + verrou (une seule
+   résolution à la fois, résultat partagé) + pas de nouvelle tentative
+   pendant 60 s après un échec.
+8. **Côté navigateurs** : les requêtes normales réessaient automatiquement
+   (4 essais, 1,5 s d'écart) sur un 503 — la saturation devient invisible ;
+   les morceaux d'upload passent de 4 Mo à 1 Mo (moins de travail par
+   requête sur une machine 32 bits).
+
+**Les vérifications d'activité ne sont JAMAIS bloquées** : `/api/hb`,
+`/api/me` et `/esp32/*` sont exemptées du plafond (sondes légères), le
+heartbeat enregistre l'activité (`touch_activity`) même quand tout le reste
+est en 503, et l'ESP32 n'est jamais trompé par la saturation.
 
 Combiné au gardien anti-figeage (auto-surveillance + auto-redémarrage +
 cron), le serveur : rame moins (3/4), résiste mieux (1/2/5), et se récupère

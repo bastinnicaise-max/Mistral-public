@@ -16,11 +16,21 @@ async function api(url, opts = {}) {
     opts.headers = { "Content-Type": "application/json" };
     delete opts.json;
   }
-  const r = await fetch(url, opts);
-  let data = {};
-  try { data = await r.json(); } catch (e) { /* ignore */ }
-  if (!r.ok) { toast(data.message || data.error || "Erreur " + r.status, "error"); throw new Error("api"); }
-  return data;
+  // 503 = serveur sature (plafond) : on reessaie tout seul, l'admin ne doit
+  // rien voir pendant une charge passagere
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const r = await fetch(url, opts);
+    if (r.status === 503) {
+      await new Promise((res) => setTimeout(res, 1500));
+      continue;
+    }
+    let data = {};
+    try { data = await r.json(); } catch (e) { /* ignore */ }
+    if (!r.ok) { toast(data.message || data.error || "Erreur " + r.status, "error"); throw new Error("api"); }
+    return data;
+  }
+  toast("Le NAS est occupé, réessaie dans un instant.", "error");
+  throw new Error("api");
 }
 function toast(msg, kind = "info", ms = 6000) {
   const el = document.createElement("div");

@@ -85,16 +85,26 @@ async function api(url, opts = {}) {
     opts.headers = Object.assign({ "Content-Type": "application/json" }, opts.headers);
     delete opts.json;
   }
-  const r = await fetch(url, opts);
-  if (r.status === 401) { location.href = "/login"; throw new Error("unauthorized"); }
-  let data = {};
-  try { data = await r.json(); } catch (e) { /* empty */ }
-  if (!r.ok) {
-    const msg = data.message || data.error || ("Erreur " + r.status);
-    toast(msg, "error");
-    throw new Error(msg);
+  // 503 = serveur sature (plafond de requetes) : ce n'est PAS une erreur,
+  // on reessaie tout seul quelques fois — l'utilisateur ne doit rien voir
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const r = await fetch(url, opts);
+    if (r.status === 401) { location.href = "/login"; throw new Error("unauthorized"); }
+    if (r.status === 503) {
+      await new Promise((res) => setTimeout(res, 1500));
+      continue;
+    }
+    let data = {};
+    try { data = await r.json(); } catch (e) { /* empty */ }
+    if (!r.ok) {
+      const msg = data.message || data.error || ("Erreur " + r.status);
+      toast(msg, "error");
+      throw new Error(msg);
+    }
+    return data;
   }
-  return data;
+  toast("Le NAS est occupé, réessaie dans un instant.", "error");
+  throw new Error("serveur saturé");
 }
 
 function toast(msg, kind = "info", ms = 5000) {
@@ -457,7 +467,7 @@ async function uploadFiles(files) {
     const bar = row.querySelector(".progressline > div");
     try {
       const uploadId = newUploadId();
-      const CHUNK = 4 * 1024 * 1024;
+      const CHUNK = 1 * 1024 * 1024;   // 1 Mo : plus leger par requete sur la vieille machine 32 bits
       const total = file.size || 1;
       const send = (offset, blob) => {
         let lastT = 0, lastB = 0;

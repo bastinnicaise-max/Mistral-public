@@ -54,7 +54,7 @@ def create_app(start_threads=True):
     @app.before_request
     def _gate_acquire():
         p = _rq.path
-        if p.startswith("/esp32/") or p == "/api/hb":
+        if p.startswith("/esp32/") or p in ("/api/hb", "/api/me"):
             return None
         if not _GATE.acquire(blocking=False):
             return (jsonify({"error": "serveur saturé, réessayez dans un instant"}), 503)

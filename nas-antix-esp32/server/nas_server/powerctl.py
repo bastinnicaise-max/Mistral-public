@@ -111,6 +111,17 @@ def set_update_mode(on, push=True):
     return ok
 
 
+_RESOLVE_LOCK = threading.Lock()
+# cache memoire du dernier resultat de resolution : SANS lui, si l'ESP32
+# devenait injoignable > 15 min (cache disque epuise), CHAQUE /api/hb
+# (exempte du plafond de requetes) declenchait sa propre resolution mDNS
+# bloquante 5-20 s -> les threads hb s'accumulaient sans limite -> site
+# entier fige. La : 1 seule resolution a la fois, resultat partage 60 s,
+# et apres un echec on ne reessaie qu'apres 60 s.
+_RESOLVE_MEM = {"url": None, "ts": 0.0, "fail_ts": 0.0}
+_RESOLVE_TTL = 60.0
+
+
 def esp_url_clients():
     """URL ESP32 à donner aux navigateurs : IP impérativement, car tous les
     clients ne savent pas résoudre le mDNS « .local » (Android, Windows sans
@@ -121,16 +132,32 @@ def esp_url_clients():
     IP connue, sinon le nom mDNS en dernier recours."""
     ip_url = app_settings.get("esp_ip_resolved") or ""
     ts = float(app_settings.get("esp_ip_ts", 0) or 0)
-    if ip_url and time.time() - ts < 900:
+    now = time.time()
+    if ip_url and now - ts < 900:
+        _RESOLVE_MEM["url"] = ip_url
+        _RESOLVE_MEM["ts"] = now
         return ip_url
     base = esp32_url() or MDNS_DEFAULT
     if ".local" not in base:
         return base
-    resolved = _resolve_esp(base)
-    if resolved != base:
-        app_settings.set("esp_ip_resolved", resolved)
-        app_settings.set("esp_ip_ts", int(time.time()))
-        return resolved
+    # deja resolu recemment en memoire (par un autre heartbeat) ?
+    if _RESOLVE_MEM["url"] and now - _RESOLVE_MEM["ts"] < _RESOLVE_TTL:
+        return _RESOLVE_MEM["url"]
+    # echec recent ? inutile de re-bloquer : reponse immediate
+    if now - _RESOLVE_MEM["fail_ts"] < _RESOLVE_TTL:
+        return ip_url or base
+    with _RESOLVE_LOCK:
+        # un autre thread a peut-etre resolu pendant l'attente du verrou
+        if _RESOLVE_MEM["url"] and time.time() - _RESOLVE_MEM["ts"] < _RESOLVE_TTL:
+            return _RESOLVE_MEM["url"]
+        resolved = _resolve_esp(base)
+        if resolved != base:
+            _RESOLVE_MEM["url"] = resolved
+            _RESOLVE_MEM["ts"] = time.time()
+            app_settings.set("esp_ip_resolved", resolved)
+            app_settings.set("esp_ip_ts", int(time.time()))
+            return resolved
+        _RESOLVE_MEM["fail_ts"] = time.time()
     return ip_url or base
 
 
