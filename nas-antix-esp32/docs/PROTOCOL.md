@@ -266,6 +266,29 @@ Le navigateur sonde `GET /api/hb` (heartbeat adaptatif : 3 s en temps normal,
   nouvel appui pendant que le PC finit de s'arrêter. Le démarrage différé
   armé par le serveur (`/api/boot_delay`, test complet) n'est pas concerné.
 
+## Extinction automatique : jamais pendant une activité
+
+L'extinction automatique (inactivité, fin de fenêtre) est suspendue tant que
+**n'importe quoi** est en cours côté serveur :
+- une **tâche** (ffmpeg, téléchargement yt-dlp, zip…) — `running`/`pending` ;
+- un **travail utilisateur « en vol »** (compteur interne `powerctl`), qui
+  couvre exactement ce que le PC ne peut pas voir : la **lecture d'une vidéo
+  via le site** (`/api/raw`, `/api/trash/raw`, liens partagés — le navigateur
+  garde la connexion ouverte pendant toute la lecture, « sans bouger la
+  souris »), un **transfert en cours** (morceau d'upload en écriture,
+  téléchargement/zip en cours d'envoi). Le compteur est libéré à la fermeture
+  de la réponse, même si le client déconnecte brutalement (garanti par la
+  spécification WSGI).
+
+Par ailleurs, toute page ouverte sur le site compte comme activité (le
+heartbeat `/api/hb` rafraîchit l'inactivité), ainsi que le streaming et les
+téléchargements (`touch_activity` au début de chaque requête).
+
+Seules les demandes **explicites** passent toujours : le bouton admin,
+le bouton physique de l'ESP32, l'arrêt forcé admin. Une personne connectée
+ou en train de regarder/transférer ne peut donc jamais voir le PC s'éteindre
+sous elle — seul l'admin peut décider d'éteindre dans ce cas.
+
 ## Veille anti-crash (rallumage automatique)
 
 Si le PC tombe **sans raison** (crash, coupure, extinction sauvage), l'ESP32
@@ -284,7 +307,12 @@ incident. Conditions TOUTES requises :
   `/etc/rc0.d`/`/etc/rc6.d` du serveur (`nas-manual-off`, avant la coupure
   du réseau) lors d'une extinction/reboot **manuel** (bouton, interface
   graphique, `sudo poweroff`/`sudo reboot`) — et l'arrêt forcé admin
-  (`/api/force_off` arme lui-même le drapeau). Sans ces annonces, chaque
+  (`/api/force_off` arme lui-même le drapeau). **Et surtout : le serveur
+  pousse désormais `/api/manual_off` DIRECTEMENT à l'ESP32 avant d'exécuter
+  toute extinction** (`_do_poweroff`) : le ping de 5 s était trop lent —
+  systemd tue le serveur en 1–2 s après `poweroff`, la carte ne voyait jamais
+  l'annonce et la veille anti-crash rallumait le PC juste après une extinction
+  automatique (inactivité / fin de fenêtre). Sans ces annonces, chaque
   extinction manuelle faisait rallumer le PC 90 s plus tard ;
 - aucun démarrage déjà en cours ou armé (`/api/boot_delay` du test complet).
 

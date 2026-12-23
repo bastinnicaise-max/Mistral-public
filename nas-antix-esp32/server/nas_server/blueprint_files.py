@@ -9,7 +9,7 @@ import zipfile
 
 from flask import Blueprint, abort, after_this_request, jsonify, request, send_file
 
-from . import auth, db, paths, suggestions, taskrunner
+from . import auth, db, paths, powerctl, suggestions, taskrunner
 from . import settings as app_settings
 
 bp = Blueprint("files", __name__)
@@ -85,6 +85,33 @@ def _entry_size(path, is_file):
     if is_file:
         return taskrunner._safe_size(path)
     return _dir_size(path)
+
+
+def _held_send_file(*args, **kwargs):
+    """send_file + comptage comme activite : tant que le client recoit les
+    donnees (video en lecture, telechargement en cours), le PC ne doit pas
+    s'eteindre tout seul. Le compteur est libere dans le finally du generateur :
+    la spec WSGI garantit l'appel a close() meme si le client deconnecte
+    brutalement (call_on_close n'est pas suffisant selon les serveurs)."""
+    resp = send_file(*args, **kwargs)
+    inner = resp.response
+
+    def _counted():
+        powerctl.hold_open()
+        try:
+            try:
+                for chunk in inner:
+                    yield chunk
+            finally:
+                _close = getattr(inner, "close", None)
+                if _close:
+                    _close()
+        finally:
+            powerctl.release_open()
+
+    resp.response = _counted()
+    resp.direct_passthrough = False
+    return resp
 
 
 def _touch_file(user, rel):
@@ -213,10 +240,17 @@ def upload_chunk():
     tmp = os.path.join(paths.tmp_dir(), upload_id + ".part")
     mode = "r+b" if offset > 0 and os.path.exists(tmp) else "wb"
     received = 0
-    with open(tmp, mode) as f:
-        f.seek(offset)
-        shutil.copyfileobj(blob, f, 1024 * 1024)
-        received = f.tell()
+    # un morceau en vol = transfert en cours : le PC ne doit pas s'eteindre
+    # pendant l'import (l'ecriture d'un gros morceau de 4 Mo peut prendre
+    # plusieurs secondes sur un vieux disque)
+    powerctl.hold_open()
+    try:
+        with open(tmp, mode) as f:
+            f.seek(offset)
+            shutil.copyfileobj(blob, f, 1024 * 1024)
+            received = f.tell()
+    finally:
+        powerctl.release_open()
     return jsonify({"ok": True, "received": received})
 
 
@@ -253,23 +287,27 @@ def upload_finalize():
 @bp.route("/api/download")
 def download():
     user = _need_user()
+    auth.touch_activity()
     rel = request.args.get("path", "")
     p = _user_path(user, rel)
     if not os.path.isfile(p):
         abort(404)
     _touch_file(user, rel)
-    return send_file(p, as_attachment=True, download_name=os.path.basename(p))
+    return _held_send_file(p, as_attachment=True, download_name=os.path.basename(p))
 
 
 @bp.route("/api/raw")
 def raw():
     user = _need_user()
+    # regarder une video est une activite : elle rafraichit l'inactivite ET
+    # garde le PC allume tant que le navigateur recoit les donnees
+    auth.touch_activity()
     rel = request.args.get("path", "")
     p = _user_path(user, rel)
     if not os.path.isfile(p):
         abort(404)
     _touch_file(user, rel)
-    return send_file(p, conditional=True)
+    return _held_send_file(p, conditional=True)
 
 
 @bp.route("/api/thumb")
@@ -323,8 +361,8 @@ def zip_folder():
         except OSError:
             pass
         return response
-    return send_file(out, as_attachment=True,
-                     download_name=os.path.basename(base) or "archive.zip")
+    return _held_send_file(out, as_attachment=True,
+                           download_name=os.path.basename(base) or "archive.zip")
 
 
 # --- rename / move --------------------------------------------------------
@@ -362,7 +400,7 @@ def zip_multi():
         except OSError:
             pass
         return response
-    return send_file(out, as_attachment=True, download_name="selection.zip")
+    return _held_send_file(out, as_attachment=True, download_name="selection.zip")
 
 
 @bp.route("/api/zip_task", methods=["POST"])
@@ -644,23 +682,25 @@ def trash_list():
 def trash_raw():
     """Visionner un fichier de la corbeille (comme /api/raw)."""
     user = _need_user()
+    auth.touch_activity()
     name = os.path.basename(request.args.get("name", ""))
     p = paths.safe_resolve(paths.trash_root(user["username"]), name)
     if not os.path.isfile(p):
         abort(404)
-    return send_file(p, conditional=True)
+    return _held_send_file(p, conditional=True)
 
 
 @bp.route("/api/trash/download")
 def trash_download():
     """Télécharger un fichier de la corbeille."""
     user = _need_user()
+    auth.touch_activity()
     name = os.path.basename(request.args.get("name", ""))
     p = paths.safe_resolve(paths.trash_root(user["username"]), name)
     if not os.path.isfile(p):
         abort(404)
-    return send_file(p, as_attachment=True, download_name=
-                     (name.split("_", 1)[1] if "_" in name else name))
+    return _held_send_file(p, as_attachment=True, download_name=
+                           (name.split("_", 1)[1] if "_" in name else name))
 
 
 @bp.route("/api/restore", methods=["POST"])
@@ -956,7 +996,7 @@ def shared(token):
         abort(404)
     if os.path.isdir(p):
         return jsonify({"error": "dossier: utilisez /s/<token>?zip=1"}), 400
-    return send_file(p, as_attachment=True, download_name=os.path.basename(p))
+    return _held_send_file(p, as_attachment=True, download_name=os.path.basename(p))
 
 
 @bp.route("/s/<token>/zip")
@@ -983,4 +1023,4 @@ def shared_zip(token):
         except OSError:
             pass
         return response
-    return send_file(out, as_attachment=True, download_name=os.path.basename(p) + ".zip")
+    return _held_send_file(out, as_attachment=True, download_name=os.path.basename(p) + ".zip")

@@ -19,6 +19,37 @@ def esp32_url():
     return (app_settings.get("esp32_url") or "").rstrip("/")
 
 
+# --- activite « en vol » (lecture video, transferts) -----------------------
+
+# Compteur de travaux utilisateur EN COURS cote serveur : lecture d'une video
+# via /api/raw (le navigateur garde la requete ouverte pendant toute la
+# lecture), morceau d'upload en vol, telechargement en cours. Tant que ce
+# compteur est > 0, l'extinction AUTOMATIQUE est suspendue — exactement comme
+# une video « garde le PC allume sans bouger la souris ». Les demandes
+# EXPLICITES (bouton admin, bouton physique ESP32) passent toujours.
+_HOLDS = 0
+_HOLDS_LOCK = threading.Lock()
+
+
+def hold_open():
+    """Declare le debut d'un travail en vol (stream, transfert)."""
+    global _HOLDS
+    with _HOLDS_LOCK:
+        _HOLDS += 1
+
+
+def release_open():
+    """Fin d'un travail en vol (appele meme si le client deconnecte brutalement)."""
+    global _HOLDS
+    with _HOLDS_LOCK:
+        _HOLDS = max(0, _HOLDS - 1)
+
+
+def active_holds():
+    with _HOLDS_LOCK:
+        return _HOLDS
+
+
 def maintenance_enabled():
     return app_settings.get("maintenance") == "1"
 
@@ -274,6 +305,17 @@ def _do_poweroff(reason):
     if last > 0 and now - last < 120:
         return   # extinction deja lancee il y a moins de 2 min : on ne relance pas
     db.log_activity(None, "poweroff", reason)
+    # Annonce DIRECTE a l'ESP32 AVANT de lancer la commande : le ping toutes
+    # les 5 s est trop lent — systemd tue le serveur en 1-2 s apres poweroff,
+    # l'ESP32 peut ne jamais voir poweroff:true au ping et la veille anti-crash
+    # rallumait alors le PC juste apres l'extinction (appui « non volontaire »).
+    # /api/manual_off arme volontaryUntil + wdVoluntary cote carte : plus jamais
+    # de rallumage pour une extinction demandee par le serveur. Best-effort :
+    # si la carte est injoignable, le ping reste le second filet.
+    try:
+        _esp_request("/api/manual_off", timeout=3)
+    except Exception:
+        pass
     # cascade de chemins complets (meme cause que le reboot manquant des mises
     # a jour : sudoers n'autorise que des chemins complets). Si TOUT echoue,
     # on ANNULE l'annonce : sinon l'ESP32 affiche « s'eteint » et les
@@ -344,6 +386,9 @@ def _tick():
     paused = db.q1(
         "SELECT COUNT(*) AS n FROM tasks WHERE status='paused'"
     )["n"]
+    # travail utilisateur EN VOL hors file des taches : lecture d'une video,
+    # transfert de fichiers en cours... autant de raisons de garder le PC allume
+    busy = active_holds() > 0
 
     # Graceful shutdown requested by the ESP32 (or admin): finish ACTIVE work
     # only. Seules les taches EN COURS retiennent l'arret ; les taches en
@@ -369,6 +414,8 @@ def _tick():
         if running > 0:
             taskrunner.pause_all()
             return
+        if busy:
+            return   # lecture video / transfert en cours : JAMAIS d'extinction automatique
         # Rule: no user activity for the last 30 min before window end
         # -> power off as soon as tasks are paused. Generic inactivity rule too.
         window_end_ts = time.mktime(
@@ -378,7 +425,7 @@ def _tick():
         if idle_30min_before_end or idle >= inactivity:
             shutdown_for_night()
     else:
-        if running == 0 and pending == 0 and idle >= inactivity:
+        if running == 0 and pending == 0 and not busy and idle >= inactivity:
             shutdown_for_night("inactivite")
 
 
