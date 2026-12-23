@@ -211,7 +211,7 @@ bool pcTcpReachable() {
     if (port == 0) port = 8000;
   }
   WiFiClient cl;
-  bool ok = cl.connect(host, port, 2000);
+  bool ok = cl.connect(host.c_str(), port);
   cl.stop();
   return ok;
 }
