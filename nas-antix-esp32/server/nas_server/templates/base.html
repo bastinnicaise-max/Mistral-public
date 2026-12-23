@@ -10,6 +10,8 @@
 {% block body %}{% endblock %}
 {% block script %}{% endblock %}
 <div id="mtBanner" class="hidden">🛠️ Maintenance en cours sur le NAS — certaines fonctions peuvent être indisponibles.</div>
+<div id="sdBanner" class="hidden">⏳ Extinction du NAS programmée — elle aura lieu à la fin des transferts et tâches en cours.
+  <button id="sdCancel" class="hidden danger">Annuler l'extinction</button></div>
 <div id="downOverlay" class="hidden"><div>
   <h2>🔌 Le NAS s'éteint…</h2>
   <p>Redirection vers le panneau ESP32 dans quelques secondes…</p>

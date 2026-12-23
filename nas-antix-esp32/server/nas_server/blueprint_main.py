@@ -124,6 +124,9 @@ def heartbeat():
         "ok": bool(user),
         "maintenance": app_settings.get("maintenance") == "1",
         "shutdown": bool(po and now - po < 300),   # extinction lancée < 5 min
+        # extinction PROGRAMMEE en attente (fin des transferts/tâches) :
+        # bannière visible par tous, annulable par l'admin
+        "pending_shutdown": app_settings.get("esp_shutdown_request") == "1",
         "esp_url": powerctl.esp_url_clients(),   # IP résolue : tous les clients ne font pas de mDNS
         "server_time": now,
     }
@@ -144,5 +147,8 @@ def me():
         "used_bytes": user["used_bytes"],
         "remaining_bytes": user["quota_bytes"] - user["used_bytes"],
         "unread_notifications": unread,
+        # extinction programmee en attente (bouton admin / ESP32) : affichee
+        # a tous pour que personne ne soit surpris par une coupure
+        "pending_shutdown": app_settings.get("esp_shutdown_request") == "1",
         "server_time": int(time.time()),
     }

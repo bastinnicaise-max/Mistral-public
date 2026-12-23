@@ -167,6 +167,10 @@ progress { width: 160px; }
 #mtBanner { position: fixed; top: 0; left: 0; right: 0; z-index: 9000;
   background: rgba(245,165,36,.92); color: #1b1e27; font-weight: 600;
   padding: 8px 14px; text-align: center; font-size: 14px; }
+#sdBanner { position: fixed; top: 0; left: 0; right: 0; z-index: 9000;
+  background: rgba(59,130,246,.92); color: #f2f5fb; font-weight: 600;
+  padding: 8px 14px; text-align: center; font-size: 14px; }
+#sdBanner button { margin-left: 10px; }
 #downOverlay { position: fixed; inset: 0; z-index: 9999; background: rgba(10,12,16,.94);
   color: #eee; display: flex; align-items: center; justify-content: center; text-align: center; }
 #downOverlay h2 { font-size: 26px; margin-bottom: 8px; }

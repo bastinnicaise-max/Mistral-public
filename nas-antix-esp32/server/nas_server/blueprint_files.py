@@ -221,6 +221,9 @@ _UPLOAD_DIRS = {}
 def upload_chunk():
     user = _need_user()
     auth.touch_activity()
+    # delai de grace transfert : meme si les morceaux marquent une pause
+    # (reseau lent, onglet en arriere-plan), le PC reste allume 10 min
+    app_settings.set("transfer_until", time.time() + 600)
     upload_id = request.form.get("upload_id", "")
     if not upload_id or not upload_id.replace("-", "").isalnum():
         abort(400)
@@ -257,6 +260,7 @@ def upload_chunk():
 @bp.route("/api/upload_finalize", methods=["POST"])
 def upload_finalize():
     user = _need_user()
+    app_settings.set("transfer_until", time.time() + 600)
     upload_id = request.form.get("upload_id", "")
     rel_dir = request.form.get("dir", "")
     if not rel_dir and upload_id in _UPLOAD_DIRS:

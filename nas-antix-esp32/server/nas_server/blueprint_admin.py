@@ -253,7 +253,18 @@ def power():
     action = (request.json or {}).get("action")
     if action == "shutdown":
         app_settings.set("esp_shutdown_request", 1)
-        return jsonify({"ok": True, "note": "arrêt après la fin des tâches actives"})
+        app_settings.set("esp_shutdown_ts", time.time())
+        # visible par tout le monde : personne ne doit decouvrir une extinction
+        # programmee en voyant ses imports se couper
+        for u in db.q("SELECT id FROM users"):
+            db.notify(u["id"], "Extinction du NAS programmée : elle aura lieu "
+                      "à la fin des tâches et transferts en cours.", kind="info")
+        return jsonify({"ok": True, "note": "arrêt après la fin des tâches et transferts actifs"})
+    if action == "cancel_shutdown":
+        app_settings.set("esp_shutdown_request", 0)
+        app_settings.set("esp_shutdown_ts", 0)
+        db.log_activity(admin["id"], "poweroff", "extinction programmée annulée")
+        return jsonify({"ok": True, "note": "extinction programmée annulée"})
     if action == "shutdown_now":
         powerctl.shutdown_now("arret immediat demande par admin %s" % admin["username"])
         return jsonify({"ok": True})

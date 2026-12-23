@@ -282,12 +282,21 @@ L'extinction automatique (inactivité, fin de fenêtre) est suspendue tant que
 
 Par ailleurs, toute page ouverte sur le site compte comme activité (le
 heartbeat `/api/hb` rafraîchit l'inactivité), ainsi que le streaming et les
-téléchargements (`touch_activity` au début de chaque requête).
+téléchargements (`touch_activity` au début de chaque requête). Chaque morceau
+d'upload pose aussi un **délai de grâce de 10 min** (`transfer_until`) : un
+transfert qui marque un arrêt (réseau lent, onglet en arrière-plan) garde le
+PC allumé.
 
-Seules les demandes **explicites** passent toujours : le bouton admin,
-le bouton physique de l'ESP32, l'arrêt forcé admin. Une personne connectée
-ou en train de regarder/transférer ne peut donc jamais voir le PC s'éteindre
-sous elle — seul l'admin peut décider d'éteindre dans ce cas.
+Les demandes d'extinction **explicites** (bouton admin « Éteindre », bouton
+physique de l'ESP32) attendent désormais aussi la fin des transferts et
+lectures en vol — et au-delà de 30 min d'attente elles s'exécutent quand même.
+Tant qu'une extinction programmée attend, **une bannière bleue est visible par
+tous** (« Extinction du NAS programmée… ») avec un bouton **Annuler** réservé
+à l'admin ; une notification est envoyée à tout le monde au moment de la
+demande, et **chaque extinction effective est notifiée aux admins avec sa
+raison exacte** (inactivité, fin de fenêtre, demande ESP32/admin, test
+complet…). Une personne connectée ou en train de regarder/transférer ne peut
+donc jamais voir le PC s'éteindre sous elle sans avertissement préalable.
 
 ## Veille anti-crash (rallumage automatique)
 

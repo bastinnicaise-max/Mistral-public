@@ -305,6 +305,13 @@ def _do_poweroff(reason):
     if last > 0 and now - last < 120:
         return   # extinction deja lancee il y a moins de 2 min : on ne relance pas
     db.log_activity(None, "poweroff", reason)
+    # notification pour les admins : la prochaine extinction inattendue
+    # s'expliquera toute seule (qui, quel chemin, quand)
+    try:
+        for a in db.q("SELECT id FROM users WHERE is_admin=1"):
+            db.notify(a["id"], "Extinction du PC : %s" % reason, kind="info")
+    except Exception:
+        pass
     # Annonce DIRECTE a l'ESP32 AVANT de lancer la commande : le ping toutes
     # les 5 s est trop lent — systemd tue le serveur en 1-2 s apres poweroff,
     # l'ESP32 peut ne jamais voir poweroff:true au ping et la veille anti-crash
@@ -388,7 +395,9 @@ def _tick():
     )["n"]
     # travail utilisateur EN VOL hors file des taches : lecture d'une video,
     # transfert de fichiers en cours... autant de raisons de garder le PC allume
-    busy = active_holds() > 0
+    # + delai de grace apres le dernier morceau recu (10 min) : couvre un
+    # transfert qui marque un arret (reseau lent, onglet en arriere-plan)
+    busy = active_holds() > 0 or now < float(app_settings.get("transfer_until", 0) or 0)
 
     # Graceful shutdown requested by the ESP32 (or admin): finish ACTIVE work
     # only. Seules les taches EN COURS retiennent l'arret ; les taches en
@@ -396,8 +405,14 @@ def _tick():
     # reprennent au prochain boot), et les taches finies/annulees n'ont jamais
     # du compter.
     if app_settings.get("esp_shutdown_request") == "1":
-        if running == 0:
+        # « extinction apres la fin du travail en cours » : les TRANSFERTS et
+        # LECTURES en vol comptent aussi (avant, seul running comptait — un
+        # import en cours etait coupe). Par securite, au-dela de 30 min
+        # d'attente on execute quand meme la demande (elle peut dater).
+        req_ts = float(app_settings.get("esp_shutdown_ts", 0) or 0)
+        if running == 0 and (not busy or (req_ts and now - req_ts > 1800)):
             app_settings.set("esp_shutdown_request", 0)
+            app_settings.set("esp_shutdown_ts", 0)
             if pending > 0 or paused > 0:
                 schedule_wake(w_start, 0)
             _do_poweroff("arret gracieux demande (ESP32/admin)")

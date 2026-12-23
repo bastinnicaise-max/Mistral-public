@@ -42,6 +42,14 @@ async function hbTick() {
     HB_FAILS = 0;
     const b = document.getElementById("mtBanner");
     if (b) b.classList.toggle("hidden", !d.maintenance);
+    // extinction PROGRAMMEE (en attente de la fin des transferts) : banniere
+    // visible par tous, annulable par l'admin
+    const sd = document.getElementById("sdBanner");
+    if (sd) {
+      sd.classList.toggle("hidden", !d.pending_shutdown);
+      const cancel = document.getElementById("sdCancel");
+      if (cancel) cancel.classList.toggle("hidden", !(d.pending_shutdown && ME && ME.is_admin));
+    }
     if (d.shutdown) { hbShowShutdown(); return; }   // extinction annoncée : on y va
     hbLater(3000);
   } catch (e) {
@@ -828,6 +836,13 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
   on("#btnDlAdd", "onclick", addLinks);
   on("#upClose", "onclick", () => { $("#upRows").innerHTML = ""; $("#uploadDock").classList.add("hidden"); });
+  on("#sdCancel", "onclick", async () => {
+    try {
+      await api("/api/admin/power", { method: "POST", json: { action: "cancel_shutdown" } });
+      $("#sdBanner").classList.add("hidden");
+      toast("Extinction programmée annulée.", "success");
+    } catch (e) { toast("Annulation impossible : " + (e.message || "erreur"), "error"); }
+  });
   startHeartbeat();
   try {
     ME = await api("/api/me");
