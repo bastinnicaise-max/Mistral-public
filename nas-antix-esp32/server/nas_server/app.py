@@ -148,6 +148,18 @@ def selfcheck_loop():
         print("[selfcheck] le serveur ne repond pas en local (%d/3)" % fails,
               flush=True)
         if fails < 3:
+            if fails == 2:
+                # on va bientot nous tuer et relancer (~2 min d'interruption
+                # VOLONTAIRE) : on preveille l'ESP32 pour que la veille
+                # anti-crash ne prenne pas ce redemarrage pour un crash et
+                # n'appuie pas sur le bouton (sur ce cablage, un appui
+                # pendant que le PC tourne l'ETEINT !)
+                try:
+                    from . import powerctl
+                    powerctl._esp_request("/api/restarting", timeout=2)
+                    print("[selfcheck] redemarrage annonce a l'ESP32", flush=True)
+                except Exception:
+                    pass
             continue
         try:
             print("[selfcheck] FIGEAGE detecte — piles de tous les threads :",

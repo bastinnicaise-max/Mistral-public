@@ -189,6 +189,33 @@ void registerWithPc() {
   }
 }
 
+// Teste une simple connexion TCP vers host:port du serveur (sans HTTP).
+// Le noyau Linux accepte la connexion meme si l'application serveur est
+// figee : si ce test reussit, le PC est NECESSAIREMENT allume. Utilise par
+// la veille anti-crash pour ne JAMAIS appuyer sur le bouton d'un PC en
+// marche (sur ce cablage, l'appui eteint le PC).
+bool pcTcpReachable() {
+  // extrait host et port de pcUrl (ex: "http://192.168.1.50:8000")
+  String url = String(pcUrl);
+  int p = url.indexOf("://");
+  if (p < 0) return false;
+  String rest = url.substring(p + 3);
+  int slash = rest.indexOf('/');
+  if (slash >= 0) rest = rest.substring(0, slash);
+  String host = rest;
+  uint16_t port = 8000;
+  int colon = rest.lastIndexOf(':');
+  if (colon >= 0) {
+    host = rest.substring(0, colon);
+    port = (uint16_t)rest.substring(colon + 1).toInt();
+    if (port == 0) port = 8000;
+  }
+  WiFiClient cl;
+  bool ok = cl.connect(host, port, 2000);
+  cl.stop();
+  return ok;
+}
+
 bool checkPc() {
   HTTPClient http;
   String url = String(pcUrl) + "/esp32/ping";
@@ -360,13 +387,28 @@ void tickWatchdog(bool up, uint32_t now) {
   if (wdVoluntary) return;              // arrêt demandé par le serveur : jamais
   if (!inWorkWindow()) { wdBlocked = false; return; }   // hors 7h-18h : on ne fait rien
   if (wdDownSince == 0) { wdDownSince = now; return; }  // on note la chute
-  // on attend 90 s après la chute (le cool-down de 60 s couvre l'extinction
-  // en cours), puis 3 min entre chaque tentative (boot + échec constaté)
-  uint32_t wait = (wdTries == 0) ? 90000UL : 180000UL;
+  // on attend 4 min après la chute (le cool-down de 60 s couvre l'extinction
+  // en cours ; les 4 min couvrent aussi l'auto-redémarrage du serveur après
+  // un figeage : selfcheck + cron ~2 min, annoncé en plus par /api/restarting),
+  // puis 3 min entre chaque tentative (boot + échec constaté)
+  uint32_t wait = (wdTries == 0) ? 240000UL : 180000UL;
   if (now - wdDownSince < wait) return;
   if (wdTries >= 3) {
     wdBlocked = true;
     Serial.println("[watchdog] 3 tentatives echouees : abandon pour cet incident");
+    return;
+  }
+  // GARDE-FOU DECISIF : avant d'appuyer, on teste une simple connexion TCP
+  // vers le port du serveur. Si elle aboutit, le PC est ENCORE ALLUME (le
+  // noyau Linux repond meme si l'application est figee) — or sur ce cablage,
+  // un appui pendant que le PC tourne l'ETEINT. On n'appuie donc JAMAIS
+  // dans ce cas : le serveur se relance tout seul (selfcheck + cron).
+  if (pcTcpReachable()) {
+    static uint32_t lastTcpNote = 0;
+    if (now - lastTcpNote > 30000UL) {
+      lastTcpNote = now;
+      Serial.println("[watchdog] le port du serveur repond encore : PC ALLUME, pas d'appui (serveur fige, auto-redemarrage en cours)");
+    }
     return;
   }
   wdTries++;
@@ -849,6 +891,17 @@ void registerRoutes() {
   });
   server.on("/api/ping", HTTP_GET, []() {
     if (!checkEspToken()) { server.send(403, "application/json", "{\"ok\":false}"); return; }
+    server.send(200, "application/json", "{\"ok\":true}");
+  });
+  // le serveur annonce son PROPRE redemarrage (selfcheck anti-figeage :
+  // il se tue et le cron le relance ~2 min). Ce n'est PAS une extinction :
+  // la veille anti-crash ne doit pas prendre ce trou pour un crash (sinon
+  // elle appuierait sur le bouton... et eteindrait un PC allume).
+  server.on("/api/restarting", HTTP_POST, []() {
+    if (!checkEspToken()) { server.send(403, "application/json", "{\"ok\":false}"); return; }
+    voluntaryUntil = millis() + 300000UL;
+    wdVoluntary = true;
+    Serial.println("[watchdog] auto-redemarrage du serveur annonce : pas de rallumage pendant 5 min");
     server.send(200, "application/json", "{\"ok\":true}");
   });
   // OTA : la tour envoie le firmware compilé par la CI GitHub (multipart) ;

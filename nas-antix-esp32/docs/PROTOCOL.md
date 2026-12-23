@@ -301,7 +301,7 @@ donc jamais voir le PC s'éteindre sous elle sans avertissement préalable.
 ## Veille anti-crash (rallumage automatique)
 
 Si le PC tombe **sans raison** (crash, coupure, extinction sauvage), l'ESP32
-le détecte (il répondait au ping, il ne répond plus), attend 90 s, puis le
+le détecte (il répondait au ping, il ne répond plus), attend **4 min**, puis le
 rallume via le relais — **3 tentatives maximum** (3 min d'écart entre essais,
 le temps de booter et constater l'échec), puis il abandonne pour cet
 incident. Conditions TOUTES requises :
@@ -324,6 +324,19 @@ incident. Conditions TOUTES requises :
   automatique (inactivité / fin de fenêtre). Sans ces annonces, chaque
   extinction manuelle faisait rallumer le PC 90 s plus tard ;
 - aucun démarrage déjà en cours ou armé (`/api/boot_delay` du test complet).
+
+**Deux garde-fous contre l'appui sur un PC EN MARCHE** (sur ce câblage, un
+appui pendant que le PC tourne l'ÉTEINT) :
+1. **Test TCP avant chaque appui** : l'ESP32 tente une simple connexion au
+   port du serveur. Le noyau Linux l'accepte même si l'application est
+   figée — si la connexion aboutit, le PC est **nécessairement allumé** et
+   l'appui est refusé (cas « serveur figé, PC vivant » : le serveur se
+   relance tout seul, voir Gardien anti-figeage).
+2. **Annonce d'auto-redémarrage** : quand le selfcheck du serveur détecte
+   son propre figeage, il prévient l'ESP32 (`POST /api/restarting`, jeton)
+   AVANT de se tuer : la carte suspend la veille anti-crash 5 min — le
+   temps que le cron relance le service (~2 min). Le délai initial de la
+   veille est passé de 90 s à 4 min pour couvrir cette fenêtre.
 
 En maintenance, **aucun allumage ni arrêt automatique n'importe où** :
 - côté ESP32 : veille anti-crash et réveil programmé (7h) suspendus ;
