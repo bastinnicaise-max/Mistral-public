@@ -184,6 +184,12 @@ def mkdir():
 
 # --- upload (chunked) -----------------------------------------------------
 
+# Destination memorisee par upload : chaque morceau porte le dossier cible,
+# la finalisation le re-passe — si elle arrive a le perdre (bug client,
+# vieux cache...), on retombe sur celui des morceaux plutot que la racine.
+_UPLOAD_DIRS = {}
+
+
 @bp.route("/api/upload_chunk", methods=["POST"])
 def upload_chunk():
     user = _need_user()
@@ -195,6 +201,15 @@ def upload_chunk():
     blob = request.files.get("blob")
     if blob is None:
         abort(400)
+    # le dossier cible accompagne chaque morceau (meme valeur pour tout le
+    # lot importe) : memorise au premier morceau,fige ensuite
+    rel_dir = request.form.get("dir", "")
+    if rel_dir or upload_id not in _UPLOAD_DIRS:
+        _UPLOAD_DIRS[upload_id] = rel_dir
+    # nettoyage : max 200 uploads en memoire
+    if len(_UPLOAD_DIRS) > 200:
+        for k in list(_UPLOAD_DIRS)[:100]:
+            _UPLOAD_DIRS.pop(k, None)
     tmp = os.path.join(paths.tmp_dir(), upload_id + ".part")
     mode = "r+b" if offset > 0 and os.path.exists(tmp) else "wb"
     received = 0
@@ -210,6 +225,9 @@ def upload_finalize():
     user = _need_user()
     upload_id = request.form.get("upload_id", "")
     rel_dir = request.form.get("dir", "")
+    if not rel_dir and upload_id in _UPLOAD_DIRS:
+        rel_dir = _UPLOAD_DIRS[upload_id]
+    _UPLOAD_DIRS.pop(upload_id, None)
     name = os.path.basename(request.form.get("name", ""))
     if not upload_id or not name or name.startswith("."):
         abort(400)

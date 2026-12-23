@@ -438,11 +438,12 @@ async function uploadFiles(files) {
   if (ME.remaining_bytes <= 0) { toast("Quota dépassé : upload impossible.", "error"); return; }
   const list = Array.from(files);
   if (!list.length) return;
+  /* destination decidee UNE SEULE FOIS pour tout le lot (selection Ctrl):
+     tous les fichiers de la selection vont au meme endroit, fige au clic,
+     meme si l'utilisateur change de dossier pendant le transfert */
+  const batchDir = CWD;
   for (const file of list) {
-    /* destination FIGEE au debut de l'envoi : si l'utilisateur change de
-       dossier pendant un gros transfert, le fichier doit quand meme arriver
-       la ou il etait quand on a clique « Ajouter des fichiers » */
-    const targetDir = CWD;
+    const targetDir = batchDir;
     const row = upRow(file.name, targetDir);
     const st = row.querySelector(".upst");
     const bar = row.querySelector(".progressline > div");
@@ -455,6 +456,7 @@ async function uploadFiles(files) {
         const fd = new FormData();
         fd.append("upload_id", uploadId);
         fd.append("offset", offset);
+        fd.append("dir", targetDir);
         fd.append("blob", blob);
         return postForm("/api/upload_chunk", fd, (loaded, t) => {
           const done = offset + loaded;
@@ -486,7 +488,7 @@ async function uploadFiles(files) {
       const res = await postForm("/api/upload_finalize", fd);
       ME.remaining_bytes = res.remaining_bytes;
       bar.style.width = "100%";
-      st.textContent = "✓ importé";
+      st.textContent = "✓ importé — " + (res.path || "?");   // chemin final reel confirme par le serveur
       row.classList.add("upok");
       setTimeout(() => { row.remove(); if (!$("#upRows").children.length) $("#uploadDock").classList.add("hidden"); }, 4000);
     } catch (e) {
