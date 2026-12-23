@@ -14,6 +14,9 @@
 - **Ajouter** : bouton « Ajouter des fichiers » (upload par morceaux de 4 Mo :
   les gros fichiers passent sans limite du serveur web).
 - **Naviguer** : arborescence + fil d'Ariane, recherche instantanée (Entrée).
+  Les **dossiers affichent leur taille réelle** (tout leur contenu, sous-dossiers
+  inclus). Valeur recalculée en arrière-plan et mise en cache 2 min (10 min au-delà
+  de 1 Go) pour ne pas ralentir la navigation.
 - **Télécharger** : fichier par fichier, **plusieurs fichiers à la fois**
   (cases à cocher → « Télécharger la sélection » en `.zip`) ou tout un dossier
   en `.zip`. La sélection peut aussi partir à la corbeille d'un coup.

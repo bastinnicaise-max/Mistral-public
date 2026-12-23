@@ -50,6 +50,43 @@ def _tree_size(path):
     return taskrunner._tree_size(path)
 
 
+# --- tailles recursives des dossiers ---------------------------------------
+
+_DIR_SIZE_CACHE = {}   # chemin -> (expiration, taille)
+_DIR_SIZE_TTL = 120.0  # secondes : on ne reparcourt pas l'arbre a chaque clic
+
+
+def _dir_size(path):
+    """Taille recursive d'un dossier (cachee 2 min, 10 min si > 1 Go).
+
+    Utilisee pour l'affichage : un dossier affiche la taille de tout ce
+    qu'il contient, et non plus 0. Le cache evite de parcourir tout
+    l'arbre a chaque rafraichissement de la liste.
+    """
+    now = time.time()
+    hit = _DIR_SIZE_CACHE.get(path)
+    if hit and hit[0] > now:
+        return hit[1]
+    total = 0
+    try:
+        # tout compte (fichiers caches inclus) : meme regle que le quota
+        for dirpath, _dirnames, filenames in os.walk(path):
+            for fn in filenames:
+                total += taskrunner._safe_size(os.path.join(dirpath, fn))
+    except OSError:
+        pass
+    ttl = 600.0 if total >= (1 << 30) else _DIR_SIZE_TTL
+    _DIR_SIZE_CACHE[path] = (now + ttl, total)
+    return total
+
+
+def _entry_size(path, is_file):
+    """Taille affichable d'une entree : fichier = sa taille, dossier = recursive."""
+    if is_file:
+        return taskrunner._safe_size(path)
+    return _dir_size(path)
+
+
 def _touch_file(user, rel):
     """Mémorise l'ouverture d'un fichier (pour les suggestions « inutilisé depuis… »)."""
     p = paths.safe_resolve(paths.user_root(user["username"]), rel)
@@ -83,7 +120,8 @@ def tree():
             entries.append({
                 "name": e.name,
                 "is_dir": e.is_dir(),
-                "size": st.st_size if e.is_file() else 0,
+                # taille recursive pour les dossiers (affichage « ce que contient le dossier »)
+                "size": _entry_size(os.path.join(base, e.name), e.is_file()),
                 "mtime": int(st.st_mtime),
                 "kind": taskrunner.file_kind(e.name) if e.is_file() else "dir",
             })
@@ -455,10 +493,11 @@ def favorites_list():
             st = os.stat(p)
         except OSError:
             continue
+        is_f = os.path.isfile(p)
         out.append({"path": r["path"], "name": os.path.basename(p),
-                    "is_dir": os.path.isdir(p), "size": st.st_size if os.path.isfile(p) else 0,
+                    "is_dir": not is_f, "size": _entry_size(p, is_f),
                     "mtime": int(st.st_mtime),
-                    "kind": taskrunner.file_kind(p) if os.path.isfile(p) else "dir"})
+                    "kind": taskrunner.file_kind(p) if is_f else "dir"})
     return jsonify({"favorites": out})
 
 
@@ -572,7 +611,7 @@ def trash_list():
                 days = app_settings.get_int("trash_days", 30)
                 entries.append({
                     "name": e.name, "is_dir": e.is_dir(),
-                    "size": st.st_size if e.is_file() else 0,
+                    "size": _entry_size(os.path.join(trash, e.name), e.is_file()),
                     "deleted_at": deleted_at,
                     "days_left": max(0, days - (int(time.time()) - deleted_at) // 86400),
                     "kind": taskrunner.file_kind(e.name) if e.is_file() else "dir",

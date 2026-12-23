@@ -173,7 +173,7 @@ async function loadTree() {
       <td><input type="checkbox" class="selbox" data-p="${p}"></td>
       <td class="icon">${icon}</td>
       <td>${dot} ${e.name}</td>
-      <td>${e.is_dir ? "—" : fmtSize(e.size)}</td>
+      <td>${e.is_dir ? (e.size ? fmtSize(e.size) : "—") : fmtSize(e.size)}</td>
       <td>${fmtDate(e.mtime)}</td>
       <td class="rowactions">${actions}</td>`;
     tr.querySelector(".selbox").onchange = (ev) => {
@@ -345,7 +345,7 @@ async function loadFavorites() {
     const tr = document.createElement("tr");
     tr.innerHTML = `<td class="icon">${ICONS[f.kind] || "📄"}</td>
       <td title="${f.path}">${f.name}</td>
-      <td>${f.is_dir ? "—" : fmtSize(f.size)}</td><td>${fmtDate(f.mtime)}</td>
+      <td>${f.is_dir ? (f.size ? fmtSize(f.size) : "—") : fmtSize(f.size)}</td><td>${fmtDate(f.mtime)}</td>
       <td class="rowactions">
         ${!f.is_dir && ["photo", "video", "audio", "pdf", "text"].includes(f.kind) ?
           `<button onclick="viewFile('${esc(f.name)}','${f.kind}','${esc(f.path)}')">Voir</button>` : ""}
@@ -699,7 +699,7 @@ async function loadTrash() {
       actions += `<button onclick="downloadTrash('${esc(e.name)}')">⬇️</button>`;
     }
     actions += `<button class="danger" onclick="killItem('${esc(e.name)}')">❌ Définitivement</button>`;
-    tr.innerHTML = `<td>${e.original}</td><td>${e.is_dir ? "dossier" : fmtSize(e.size)}</td>
+    tr.innerHTML = `<td>${e.original}</td><td>${e.is_dir ? (e.size ? fmtSize(e.size) : "dossier") : fmtSize(e.size)}</td>
       <td>${fmtDate(e.deleted_at)}</td>
       <td>${e.days_left <= 0 ? "imminente" : "dans " + e.days_left + " j"}</td>
       <td class="rowactions">${actions}</td>`;
