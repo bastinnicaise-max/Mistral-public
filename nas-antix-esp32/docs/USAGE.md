@@ -13,6 +13,12 @@
 
 - **Ajouter** : bouton « Ajouter des fichiers » (upload par morceaux de 4 Mo :
   les gros fichiers passent sans limite du serveur web).
+  Les fichiers arrivent **dans le dossier affiché** : ouvrez d'abord le dossier
+  (bouton « Ouvrir » ou fil d'Ariane), puis cliquez sur « Ajouter des fichiers ».
+  Le dock d'importation affiche la destination de chaque fichier (« vers 📁 … ») ;
+  elle est figée au moment du clic même si vous changez de dossier pendant le
+  transfert. Le dossier courant est mémorisé : un rechargement de la page ne
+  vous ramène plus à la racine.
 - **Naviguer** : arborescence + fil d'Ariane, recherche instantanée (Entrée).
   Les **dossiers affichent leur taille réelle** (tout leur contenu, sous-dossiers
   inclus). Valeur recalculée en arrière-plan et mise en cache 2 min (10 min au-delà

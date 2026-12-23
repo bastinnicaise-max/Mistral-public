@@ -2,7 +2,10 @@
 "use strict";
 
 let ME = null;
-let CWD = "";
+/* Dossier courant memorise dans la session : un rechargement de page
+   (typique sur telephone apres le selecteur de fichiers) ne nous fait
+   plus perdre le dossier ou l'on etait — sinon l'import repart a la racine. */
+let CWD = (() => { try { return sessionStorage.getItem("nas_cwd") || ""; } catch (e) { return ""; } })();
 let CURRENT_VIEW = "files";
 let CAPS = null;
 const SEL = new Set();
@@ -127,7 +130,18 @@ function renderQuota() {
 
 /* ---------- fichiers ---------- */
 async function loadTree() {
-  const data = await api("/api/tree?path=" + encodeURIComponent(CWD));
+  let data;
+  try {
+    data = await api("/api/tree?path=" + encodeURIComponent(CWD));
+  } catch (err) {
+    if (CWD) {   // dossier disparu (purge, autre session...) -> retour a la racine
+      CWD = "";
+      try { sessionStorage.setItem("nas_cwd", ""); } catch (e) {}
+      return loadTree();
+    }
+    throw err;
+  }
+  try { sessionStorage.setItem("nas_cwd", CWD); } catch (e) {}
   const rows = $("#fileRows");
   rows.innerHTML = "";
   SEL.clear(); updateSelectionBar();
@@ -407,11 +421,12 @@ function postForm(url, fd, onprog) {
   });
 }
 
-function upRow(name) {
+function upRow(name, dir) {
   const row = document.createElement("div");
   row.className = "uprow";
+  const dest = dir ? "📁 " + dir : "🏠 racine";
   row.innerHTML = `<div class="upname" title="${name}"></div>
-    <div class="upmeta"><span class="upst">en attente…</span></div>
+    <div class="upmeta"><span class="updest">vers ${dest}</span> — <span class="upst">en attente…</span></div>
     <div class="progressline"><div style="width:0"></div></div>`;
   row.querySelector(".upname").textContent = name;
   $("#upRows").appendChild(row);
@@ -424,7 +439,11 @@ async function uploadFiles(files) {
   const list = Array.from(files);
   if (!list.length) return;
   for (const file of list) {
-    const row = upRow(file.name);
+    /* destination FIGEE au debut de l'envoi : si l'utilisateur change de
+       dossier pendant un gros transfert, le fichier doit quand meme arriver
+       la ou il etait quand on a clique « Ajouter des fichiers » */
+    const targetDir = CWD;
+    const row = upRow(file.name, targetDir);
     const st = row.querySelector(".upst");
     const bar = row.querySelector(".progressline > div");
     try {
@@ -462,7 +481,7 @@ async function uploadFiles(files) {
       st.textContent = "finalisation…";
       const fd = new FormData();
       fd.append("upload_id", uploadId);
-      fd.append("dir", CWD);
+      fd.append("dir", targetDir);
       fd.append("name", file.name);
       const res = await postForm("/api/upload_finalize", fd);
       ME.remaining_bytes = res.remaining_bytes;
