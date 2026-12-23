@@ -339,6 +339,34 @@ redémarrage est déjà assurée par le serveur (`recover_after_boot` : vidéos
 reprises part1+concat, téléchargements .part, zips depuis le début,
 conclusion des tâches de test/mise à jour).
 
+## Gardien anti-figeage (le PC est allumé mais le serveur ne répond plus)
+
+Un processus peut rester vivant tout en ne répondant plus (saturation mémoire
+pendant de gros transferts sur une machine 32 bits, thread bloqué…). Dans ce
+cas `service nas-server status` disait « tourne » (le pid existe) alors que
+les sites étaient morts, et rien ne reprenait jamais.
+
+Trois couches de protection (installées par `install_antix.sh`) :
+
+1. **Auto-surveillance** (`selfcheck_loop` dans `app.py`) : une vraie requête
+   HTTP locale vers `/esp32/status` toutes les 30 s (grâce de 2 min au
+   démarrage). Après **3 échecs consécutifs (~90 s)**, le serveur écrit dans
+   `/var/log/nas-server.log` la pile de TOUS les threads + la mémoire
+   (VmRSS/VmSize/Threads) — c'est le diagnostic de la cause — puis se tue
+   (`os._exit(1)`).
+2. **Relance par cron** (`/etc/cron.d/nas-watchdog`) : chaque minute, si le
+   pidfile existe encore mais que le processus est mort, le service est
+   relancé. Un arrêt volontaire (`service nas-server stop`) retire le pidfile
+   et n'est donc jamais contredit.
+3. **Status honnête** (`service nas-server status`) : ne se contente plus du
+   pid ; il teste la vraie requête locale. Réponses possibles : « tourne et
+   répond », « le processus existe MAIS NE RÉPOND PAS ! » (exit 2), « arrêté ».
+
+Les logs du serveur arrivent désormais réellement dans
+`/var/log/nas-server.log` (option `--output` de start-stop-daemon — avant,
+ils étaient perdus). **Au prochain figeage, transmettre la section
+`[selfcheck]` du log : elle contient la cause exacte.**
+
 ## Test complet (résultats)
 
 La tâche `selftest` (priorité 100) lance une large batterie : ffmpeg/ffprobe/

@@ -39,8 +39,9 @@ case "$1" in
     fi
     echo "Démarrage du serveur NAS..."
     wait_data_disk
+    touch "$LOGFILE" && chmod 644 "$LOGFILE"
     start-stop-daemon --start --background --make-pidfile --pidfile "$PIDFILE" \
-      --chuid "$DAEMON_USER" --chdir "$DAEMON_DIR" \
+      --output "$LOGFILE" --chuid "$DAEMON_USER" --chdir "$DAEMON_DIR" \
       --startas /bin/sh -- -c 'exec /usr/bin/python3 -m nas_server.app'
     # le serveur attend lui-même le disque et retente toutes les 10 s
     # si le montage arrive après le démarrage (voir /var/log/nas-server.log)
@@ -57,7 +58,16 @@ case "$1" in
     ;;
   status)
     if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
-      echo "nas-server tourne (pid $(cat "$PIDFILE"))"
+      # le pid existe-t-il encore NE suffit pas : un processus figé « tourne »
+      # sans répondre. On teste une vraie requête locale.
+      if /usr/bin/python3 -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/esp32/status',timeout=5)" 2>/dev/null; then
+        echo "nas-server tourne et répond (pid $(cat "$PIDFILE"))"
+      else
+        echo "nas-server : le processus existe (pid $(cat "$PIDFILE")) MAIS NE RÉPOND PAS !"
+        echo "  -> regardez /var/log/nas-server.log (piles des threads en cas de figeage)"
+        echo "  -> le serveur se tue seul après ~90 s ; le cron nas-watchdog le relance"
+        exit 2
+      fi
     else
       echo "nas-server est arrêté"
       exit 1

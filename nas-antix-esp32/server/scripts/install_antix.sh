@@ -71,6 +71,7 @@ if [ "${UNINSTALL:-0}" = "1" ]; then
   rm -f /etc/systemd/system/nas-server.service
   rm -f /etc/sudoers.d/nas-poweroff
   rm -f /etc/avahi/services/nas-server.service
+  rm -f /etc/cron.d/nas-watchdog
   echo "Service arrêté et supprimé."
   echo "Pour tout supprimer y compris les données : rm -rf '$APP_DIR' '$ETC_DIR' '$DATA_ROOT'"
   exit 0
@@ -248,6 +249,10 @@ update-rc.d -f nas-manual-off remove >/dev/null 2>&1 || true
 update-rc.d nas-manual-off stop 19 0 6 . >/dev/null
 ls -l /etc/rc0.d/ | grep -q nas-manual-off || ln -sf /etc/init.d/nas-manual-off /etc/rc0.d/S19nas-manual-off
 ls -l /etc/rc6.d/ | grep -q nas-manual-off || ln -sf /etc/init.d/nas-manual-off /etc/rc6.d/S19nas-manual-off
+# gardien anti-figeage : si le processus du serveur meurt (y compris après
+# s'être tué lui-même en détectant qu'il ne répondait plus), le cron le
+# relance une minute plus tard. N'intervient jamais après un arrêt volontaire.
+install -m 644 "$SRC_DIR/scripts/nas-watchdog.cron" /etc/cron.d/nas-watchdog
 if [ -d /run/systemd/system ]; then
   install -m 644 "$SRC_DIR/systemd/nas-server.service" /etc/systemd/system/
   systemctl daemon-reload 2>/dev/null || true

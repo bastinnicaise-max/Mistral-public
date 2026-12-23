@@ -81,8 +81,64 @@ def create_app(start_threads=True):
         from . import powerctl
         threading.Thread(target=powerctl.watchdog_loop, daemon=True).start()
         threading.Thread(target=_esp_provision_loop, daemon=True).start()
+        threading.Thread(target=selfcheck_loop, daemon=True).start()
 
     return app
+
+
+def selfcheck_loop():
+    """Gardien anti-figeage : le PC peut rester ALLUME alors que le serveur ne
+    repond plus (saturation memoire pendant de gros transferts sur une vieille
+    machine 32 bits, thread bloque...). On teste une vraie requete HTTP locale
+    toutes les 30 s ; au bout de 3 echecs (~90 s), on ecrit la pile de TOUS
+    les threads + la memoire dans le log (diagnostic de la cause), puis on
+    tue le processus proprement : le cron nas-watchdog relance le service
+    une minute plus tard. Sans ca, le serveur restait fige pour toujours,
+    le status init.d disait « tourne » (pid existant) et les sites etaient morts."""
+    import os
+    import sys
+    import time
+    import traceback
+    import urllib.request
+    port = config.get("port") or 8000
+    # NOTE : /status vit dans le blueprint esp32 (url_prefix=/esp32)
+    url = "http://127.0.0.1:%d/esp32/status" % port
+    time.sleep(120)   # grace de demarrage (le disque peut arriver tard)
+    fails = 0
+    while True:
+        time.sleep(30)
+        ok = False
+        try:
+            with urllib.request.urlopen(url, timeout=5) as r:
+                ok = 200 <= r.status < 300
+        except Exception:
+            ok = False
+        if ok:
+            fails = 0
+            continue
+        fails += 1
+        print("[selfcheck] le serveur ne repond pas en local (%d/3)" % fails,
+              flush=True)
+        if fails < 3:
+            continue
+        try:
+            print("[selfcheck] FIGEAGE detecte — piles de tous les threads :",
+                  flush=True)
+            for tid, frame in sys._current_frames().items():
+                print("--- thread %s ---" % tid, flush=True)
+                print("".join(traceback.format_stack(frame)), flush=True)
+            try:
+                with open("/proc/self/status") as f:
+                    for line in f:
+                        if line.startswith(("VmRSS", "VmSize", "Threads")):
+                            print("[selfcheck] " + line.strip(), flush=True)
+            except OSError:
+                pass
+        except Exception:
+            pass
+        print("[selfcheck] redemarrage du serveur (le cron nas-watchdog "
+              "relancera le service)", flush=True)
+        os._exit(1)
 
 
 def _esp_provision_loop():

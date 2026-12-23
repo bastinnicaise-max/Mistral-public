@@ -1,0 +1,7 @@
+# Gardien du serveur NAS (installé par install_antix.sh dans /etc/cron.d/)
+# Le serveur se tue LUI-MÊME s'il reste figé ~90 s (piles des threads écrites
+# dans /var/log/nas-server.log avant) ; ce cron le relance une minute plus
+# tard. On n'agit QUE si le pidfile existe encore et que le processus est
+# mort : un arrêt volontaire (service nas-server stop) retire le pidfile et
+# n'est donc jamais contredit.
+* * * * * root [ -f /var/run/nas-server.pid ] && ! kill -0 "$(cat /var/run/nas-server.pid)" 2>/dev/null && rm -f /var/run/nas-server.pid && /etc/init.d/nas-server start >> /var/log/nas-server.log 2>&1
