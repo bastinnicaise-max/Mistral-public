@@ -367,6 +367,38 @@ Les logs du serveur arrivent désormais réellement dans
 ils étaient perdus). **Au prochain figeage, transmettre la section
 `[selfcheck]` du log : elle contient la cause exacte.**
 
+## Anti-asphyxie : le serveur ne doit plus figer sous charge (gros imports)
+
+Un figeage « vivant mais muet » pendant les imports de gros fichiers a
+plusieurs causes mécaniques, toutes corrigées :
+
+1. **Threads non bornés** : le serveur embarqué crée un thread par requête,
+   sans limite. Quand la machine rame, chaque client qui réessaie ajoute un
+   thread → la mémoire et la file s'emballent → tout se fige. Désormais un
+   **nombre maximal de requêtes traitées en parallèle** est imposé
+   (`max_concurrent`, 12 par défaut) ; au-delà, réponse 503 immédiate (le
+   navigateur réessaie) au lieu d'empiler. Les sondes `/esp32/*` et `/api/hb`
+   sont exemptées : un ping raté ne doit jamais faire croire à l'ESP32 que
+   le PC est tombé.
+2. **Pile des threads** : sur 32 bits, 8 Mo virtuels par thread saturent
+   l'espace d'adressage (~3 Go) bien avant la RAM. Réduite à 512 Ko/thread.
+3. **ffmpeg à pleine puissance** : les tâches (ffmpeg, yt-dlp, LibreOffice)
+   tournent désormais en **priorité basse** (nice 15) et l'encodage vidéo
+   est borné à 2 threads — le serveur web garde la main pendant un encodage.
+4. **Vignettes** (`/api/thumb`) : ffmpeg synchrone dans la requête passe à
+   1 thread, priorité basse, timeout 25 s (au lieu de 120 s à pleine
+   priorité pour chaque vignette manquante d'une grille de médias).
+5. **Verrou de base à durée bornée** : si un thread restait coincé pendant
+   une écriture, l'acquisition illimitée du verrou SQLite figeait TOUS les
+   autres threads pour toujours. Désormais échec après 15 s (requête en
+   erreur, serveur vivant) au lieu de blocage éternel.
+6. **Écriture du délai de grâce transfert** throttée (1 fois / 30 s au lieu
+   d'un commit SQLite par morceau de 4 Mo).
+
+Combiné au gardien anti-figeage (auto-surveillance + auto-redémarrage +
+cron), le serveur : rame moins (3/4), résiste mieux (1/2/5), et se récupère
+seul au pire (selfcheck).
+
 ## Test complet (résultats)
 
 La tâche `selftest` (priorité 100) lance une large batterie : ffmpeg/ffprobe/

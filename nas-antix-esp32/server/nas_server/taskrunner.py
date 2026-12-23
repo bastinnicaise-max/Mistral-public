@@ -116,12 +116,16 @@ ARCHIVE_EXTS = {".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".iso"}
 
 
 def init_tools():
-    global FFMPEG, FFPROBE, LIBREOFFICE, YTDLP, ENCODERS
+    global FFMPEG, FFPROBE, LIBREOFFICE, YTDLP, ENCODERS, FFMPEG_THREADS
     FFMPEG = shutil.which(config.get("ffmpeg_path")) or shutil.which("ffmpeg")
     FFPROBE = shutil.which(config.get("ffprobe_path")) or shutil.which("ffprobe")
     LIBREOFFICE = shutil.which("libreoffice") or shutil.which("soffice")
     YTDLP = shutil.which("yt-dlp")
     ENCODERS = _probe_encoders()
+    # sur une petite machine, ffmpeg prend par defaut TOUS les coeurs : le
+    # serveur web (et les imports en cours) n'a plus de CPU et le site
+    # semble fige. On borne le nombre de threads d'encodage.
+    FFMPEG_THREADS = max(1, min(2, os.cpu_count() or 1))
     print("[nas] yt-dlp : %s" % (YTDLP or "absent (téléchargements désactivés)"))
     if FFMPEG:
         missing = [c for c in ("libx264", "aac", "libmp3lame") if c not in ENCODERS]
@@ -130,6 +134,16 @@ def init_tools():
             len(ENCODERS)))
     else:
         print("[nas] ffmpeg introuvable : les tâches de conversion seront désactivées")
+
+
+def _low_prio():
+    """preexec_fn : la tache lourde (ffmpeg, yt-dlp, LibreOffice) tourne en
+    priorite basse pour que le serveur web garde la main sur la machine —
+    sinon un encodage pendant un import fige tout le site."""
+    try:
+        os.nice(15)
+    except Exception:
+        pass
 
 
 def _probe_encoders():
@@ -829,7 +843,7 @@ def _start_download(task):
     log_f = open(os.path.join(paths.logs_dir(), "task_%d.log" % task["id"]), "wb")
     try:
         proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=log_f,
-                                start_new_session=True)
+                                start_new_session=True, preexec_fn=_low_prio)
     except Exception as exc:
         db.ex("UPDATE tasks SET status='failed', message=?, finished=? WHERE id=?",
               (str(exc)[:300], int(time.time()), task["id"]))
@@ -1686,7 +1700,8 @@ def _start_document(task):
     os.makedirs(outdir, exist_ok=True)
     cmd = [LIBREOFFICE, "--headless", "--convert-to", "pdf", "--outdir", outdir, src]
     try:
-        proc = subprocess.Popen(cmd, stdout=log_f, stderr=log_f, start_new_session=True)
+        proc = subprocess.Popen(cmd, stdout=log_f, stderr=log_f, start_new_session=True,
+                                preexec_fn=_low_prio)
     except Exception as exc:
         db.ex("UPDATE tasks SET status='failed', message=?, finished=? WHERE id=?",
               (str(exc)[:300], int(time.time()), task["id"]))
@@ -1759,7 +1774,7 @@ def _start_task(task):
     args = build_ffmpeg_args(task, src, staging, resume_ms)
     if staging != dst:
         args = args[:-1] + ["-f", EXT_FORMAT.get(wanted, "matroska"), staging]
-    args += ["-progress", "pipe:1", "-nostats"]
+    args += ["-threads", str(FFMPEG_THREADS), "-progress", "pipe:1", "-nostats"]
     if p.get("mode") == "cut" and _to_seconds(p.get("end")) > start_s:
         total_ms = int((_to_seconds(p.get("end")) - start_s) * 1000)
     else:
@@ -1772,7 +1787,7 @@ def _start_task(task):
     try:
         log_f = open(log_path, "wb")
         proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=log_f,
-                                start_new_session=True)
+                                start_new_session=True, preexec_fn=_low_prio)
     except Exception as exc:
         traceback.print_exc()
         db.ex("UPDATE tasks SET status='failed', message=?, finished=? WHERE id=?",

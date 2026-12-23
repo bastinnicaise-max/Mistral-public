@@ -7,6 +7,7 @@ import time
 
 _LOCK = threading.RLock()
 _CONN = None
+_LOCK_TIMEOUT = 15.0  # s : au-dela, on prefere echouer que figer tout le serveur
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(
@@ -140,8 +141,17 @@ def _db():
 
 
 def q(sql, args=()):
-    with _LOCK:
+    # acquire avec timeout : si un thread restait jamais coince pendant une
+    # ecriture (disque qui rame), l'acquisition sans limite figerait TOUS les
+    # autres threads (site mort, status 'tourne') pour toujours. La, on
+    # echoue en 15 s et la requete renvoie une erreur — le serveur reste vivant.
+    if not _LOCK.acquire(timeout=_LOCK_TIMEOUT):
+        raise sqlite3.OperationalError(
+            "base occupée (verrou détenu > %.0f s)" % _LOCK_TIMEOUT)
+    try:
         rows = _db().execute(sql, args).fetchall()
+    finally:
+        _LOCK.release()
     return [dict(r) for r in rows]
 
 
@@ -151,9 +161,14 @@ def q1(sql, args=()):
 
 
 def ex(sql, args=()):
-    with _LOCK:
+    if not _LOCK.acquire(timeout=_LOCK_TIMEOUT):
+        raise sqlite3.OperationalError(
+            "base occupée (verrou détenu > %.0f s)" % _LOCK_TIMEOUT)
+    try:
         cur = _db().execute(sql, args)
         _db().commit()
+    finally:
+        _LOCK.release()
     return cur
 
 

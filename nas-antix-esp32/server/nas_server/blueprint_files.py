@@ -217,13 +217,21 @@ def mkdir():
 _UPLOAD_DIRS = {}
 
 
+_LAST_TRANSFER_WRITE = [0.0]
+
+
 @bp.route("/api/upload_chunk", methods=["POST"])
 def upload_chunk():
     user = _need_user()
     auth.touch_activity()
     # delai de grace transfert : meme si les morceaux marquent une pause
-    # (reseau lent, onglet en arriere-plan), le PC reste allume 10 min
-    app_settings.set("transfer_until", time.time() + 600)
+    # (reseau lent, onglet en arriere-plan), le PC reste allume 10 min.
+    # Ecrit au max une fois par 30 s (un commit SQLite par morceau de 4 Mo
+    # sur un vieux disque = usure inutile et latence ajoutée).
+    now = time.time()
+    if now - _LAST_TRANSFER_WRITE[0] > 30:
+        app_settings.set("transfer_until", now + 600)
+        _LAST_TRANSFER_WRITE[0] = now
     upload_id = request.form.get("upload_id", "")
     if not upload_id or not upload_id.replace("-", "").isalnum():
         abort(400)
@@ -332,10 +340,14 @@ def thumb():
         os.makedirs(paths.thumbs_dir(), exist_ok=True)
         args = [taskrunner.FFMPEG, "-y", "-hide_banner", "-loglevel", "error"]
         args += ["-ss", "2", "-i", p] if kind == "video" else ["-i", p]
-        args += ["-frames:v", "1", "-vf", "scale='min(320,iw)':-2", cache]
+        args += ["-threads", "1", "-frames:v", "1", "-vf", "scale='min(320,iw)':-2", cache]
         try:
             subprocess = __import__("subprocess")
-            r = subprocess.run(args, capture_output=True, timeout=120)
+            # priorité basse + 1 thread + timeout court : une grille de
+            # médias lance autant de ffmpeg que de vignettes manquantes —
+            # à pleine priorité c'était de quoi figer tout le serveur
+            r = subprocess.run(args, capture_output=True, timeout=25,
+                               preexec_fn=taskrunner._low_prio)
             if r.returncode != 0 or not os.path.exists(cache):
                 abort(404)
         except Exception:

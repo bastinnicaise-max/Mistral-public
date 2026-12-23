@@ -40,6 +40,34 @@ def create_app(start_threads=True):
     app.config["MAX_CONTENT_LENGTH"] = 2 * 1024**3  # 2 Go par requête (chunks)
     app.json.sort_keys = False
 
+    # garde-fou anti-asphyxie : le serveur embarqué accepte un nombre de
+    # threads ILLIMITÉ — quand la machine rame (disque saturé, encodage
+    # ffmpeg, mémoire qui pousse la swap), chaque client qui réessaie ajoute
+    # un thread, la file s'allonge, et le processus entier se fige (vivant
+    # mais muet). On BORNE le nombre de requêtes traitées en parallèle ;
+    # au-delà, réponse 503 immédiate au lieu d'empiler jusqu'à l'asphyxie.
+    # /esp32/* est exempté (sondes légères : un ping raté pourrait faire
+    # croire à l'ESP32 que le PC est tombé), ainsi que le heartbeat.
+    from flask import g, jsonify, request as _rq
+    _GATE = threading.BoundedSemaphore(max(4, int(config.get("max_concurrent") or 12)))
+
+    @app.before_request
+    def _gate_acquire():
+        p = _rq.path
+        if p.startswith("/esp32/") or p == "/api/hb":
+            return None
+        if not _GATE.acquire(blocking=False):
+            return (jsonify({"error": "serveur saturé, réessayez dans un instant"}), 503)
+        g._gated = True
+
+    @app.teardown_request
+    def _gate_release(exc=None):
+        if g.pop("_gated", None):
+            try:
+                _GATE.release()
+            except ValueError:
+                pass
+
     app.register_blueprint(blueprint_main.bp)
     app.register_blueprint(blueprint_files.bp)
     app.register_blueprint(blueprint_admin.bp)
@@ -170,6 +198,14 @@ def _db_path():
 
 def main():
     import time
+    # machine 32 bits : la pile par défaut d'un thread Linux est de 8 Mo
+    # VIRTUELS ; le serveur crée un thread par requête et l'espace
+    # d'adressage 32 bits (~3 Go) sature bien avant la RAM réelle dès qu'il
+    # y a du monde. 512 Ko par thread suffisent largement pour Flask.
+    try:
+        threading.stack_size(512 * 1024)
+    except (ValueError, RuntimeError):
+        pass
     app = None
     while app is None:
         try:
