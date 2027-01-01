@@ -166,7 +166,10 @@ function hbLater(ms) {
 async function hbTick() {
   if (HB_REDIRECT) return;
   try {
-    const r = await fetch("/api/hb", { cache: "no-store" });
+    // vis=1 seulement si la page est visible (un onglet cache ne compte
+    // pas comme une activite : sinon l'extinction d'inactivite ne part jamais)
+    const vis = (document.visibilityState === "visible") ? 1 : 0;
+    const r = await fetch("/api/hb?vis=" + vis, { cache: "no-store" });
     const d = await r.json();
     if (d.esp_url) HB_ESP = d.esp_url;
     HB_FAILS = 0;

@@ -308,12 +308,54 @@ def _esp_request(path, payload=None, timeout=4, token=None, base=None,
 def schedule_wake(hour, minute):
     """Tell the ESP32 to power the PC on at hour:minute (stored in NVS)."""
     ok = _esp_request("/api/wake", {"enabled": True, "hour": hour, "minute": minute})
+    if ok:
+        # marqueur : ce reveil a ete programme par le serveur (pas par
+        # l'utilisateur dans le portail de la carte). _sync_wake_schedule
+        # s'en servira pour l'ANNULER tout seul quand plus rien n'attend —
+        # sans ca, la carte réveillait le PC CHAQUE JOUR a 7h pour toujours,
+        # meme quand toutes les taches etaient terminees depuis longtemps.
+        app_settings.set("wake_by_server", 1)
     db.log_activity(None, "wake_schedule", "ESP32 wake %02d:%02d -> %s" % (hour, minute, ok))
     return ok
 
 
 def clear_wake():
-    return _esp_request("/api/wake", {"enabled": False})
+    ok = _esp_request("/api/wake", {"enabled": False})
+    if ok:
+        app_settings.set("wake_by_server", 0)
+    return ok
+
+
+def _waiting_tasks():
+    """Taches qui justifient un reveil : en attente (hors file quota
+    exclue — un import bloque faute d'espace n'est pas une raison de
+    reveiller le PC tous les matins) ou en pause."""
+    r = db.q1(
+        "SELECT COUNT(*) AS n FROM tasks WHERE (status='paused' OR "
+        "(status='pending' AND message != 'Libérez de l''espace pour continuer'))"
+    )
+    return r["n"] if r else 0
+
+
+def _sync_wake_schedule(w_start, first=False):
+    """Réconcilie le réveil programmé sur la carte avec la réalité de la
+    file : on (re)programme s'il reste des tâches, on ANNULE si plus rien
+    n'attend. Appelée toutes les 10 min par _tick — c'est ce qui manquait :
+    une fois armé, le réveil 7h ne s'éteignait JAMAIS tout seul."""
+    waiting = _waiting_tasks()
+    marked = app_settings.get("wake_by_server") == "1"
+    # premier passage apres une mise a jour : la NVS de la carte peut avoir
+    # un reveil arme par une ANCIENNE version (sans marqueur) — s'il ne
+    # reste rien a traiter, on l'annule une fois pour toutes
+    if waiting > 0:
+        if not marked:
+            schedule_wake(w_start, 0)
+        return
+    if marked or first:
+        if clear_wake():
+            db.log_activity(None, "wake_schedule",
+                            "reveil annule : plus aucune tache en attente%s"
+                            % (" (nettoyage apres mise a jour)" if first else ""))
 
 
 def esp32_shutdown_request():
@@ -384,11 +426,7 @@ def _do_poweroff(reason):
 
 def shutdown_for_night(reason="fin de fenetre de travail"):
     """Schedule 7h wake if tasks are waiting, then power off."""
-    pending = db.q1(
-        "SELECT COUNT(*) AS n FROM tasks WHERE (status='paused' OR "
-        "(status='pending' AND message != 'Libérez de l''espace pour continuer'))"
-    )
-    if pending and pending["n"] > 0:
+    if _waiting_tasks() > 0:
         schedule_wake(app_settings.get_int("window_start", 7), 0)
     _do_poweroff(reason)
 
@@ -451,6 +489,17 @@ def _tick():
     if app_settings.get("maintenance") == "1" or app_settings.get("esp_update") == "1":
         return
 
+    # toutes les 10 min : réconcilie le réveil programmé sur l'ESP32 avec la
+    # file réelle (annule le réveil 7h si plus aucune tâche n'attend — avant,
+    # une fois armé, il réveillait le PC TOUS LES JOURS pour toujours)
+    prev_sync = float(app_settings.get("wake_sync_ts", 0) or 0)
+    if now - prev_sync > 600:
+        app_settings.set("wake_sync_ts", now)
+        try:
+            _sync_wake_schedule(w_start, first=(prev_sync == 0))
+        except Exception:
+            pass
+
     outside = hour >= w_end or hour < w_start
     if outside:
         if running > 0:
@@ -467,8 +516,19 @@ def _tick():
         if idle_30min_before_end or idle >= inactivity:
             shutdown_for_night()
     else:
-        if running == 0 and pending == 0 and not busy and idle >= inactivity:
-            shutdown_for_night("inactivite")
+        if running == 0 and not busy and idle >= inactivity:
+            if pending == 0:
+                shutdown_for_night("inactivite")
+            else:
+                # file en attente mais RIEN ne tourne : si aucune tâche n'a
+                # démarré depuis 2 h, la file est bloquée (import hors file
+                # oublié, tâche qui ne peut pas partir…) — elle ne justifie
+                # pas de laisser le PC allumé toute la journée. On éteint :
+                # les tâches réelles reprennent au prochain réveil 7h.
+                last_start = db.q1("SELECT MAX(started) AS m FROM tasks")["m"] or 0
+                if now - int(last_start) >= 7200:
+                    shutdown_for_night(
+                        "inactivite (file en attente mais rien demarre depuis 2 h)")
 
 
 def watchdog_loop():

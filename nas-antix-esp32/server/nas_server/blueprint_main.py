@@ -114,9 +114,11 @@ def heartbeat():
     le détecte après 3 échecs et redirige aussi."""
     from . import powerctl
     user = paths.current_user()
-    if user:
-        # un navigateur ouvert sur le site = de l'activité : sans ça, le PC
-        # s'éteignait « 30 min d'inactivité » alors que des gens le regardaient
+    if user and request.args.get("vis") == "1":
+        # presence d'un onglet VISIBLE = activite. Un onglet CACHE (telephone
+        # en poche, onglet oublie) ne compte PLUS : il rafraichissait
+        # last_activity en boucle et l'extinction « 30 min d'inactivite »
+        # ne se declenchait jamais, meme sans personne devant l'ecran.
         auth.touch_activity()
     now = int(time.time())
     po = float(app_settings.get("poweroff_sent", 0) or 0)

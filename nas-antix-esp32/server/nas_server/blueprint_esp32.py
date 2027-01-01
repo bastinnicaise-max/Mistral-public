@@ -16,7 +16,12 @@ def _check_token():
 
 def _pc_state():
     running = db.q1("SELECT COUNT(*) AS n FROM tasks WHERE status='running'")["n"]
-    waiting = db.q1("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('pending','paused')")["n"]
+    # meme filtre que _tick : un import bloque faute d'espace (message
+    # « Liberez de l'espace ») n'est pas une tache qui justifie un reveil
+    waiting = db.q1(
+        "SELECT COUNT(*) AS n FROM tasks WHERE (status='paused' OR "
+        "(status='pending' AND message != 'Libérez de l''espace pour continuer'))"
+    )["n"]
     po = float(app_settings.get("poweroff_sent", 0) or 0)
     return {
         "ok": True,
@@ -100,7 +105,12 @@ def shutdown():
 def wake_schedule():
     if not _check_token():
         return jsonify({"ok": False, "error": "bad token"}), 403
-    waiting = db.q1("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('pending','paused')")["n"]
+    # meme filtre que _tick : un import bloque faute d'espace (message
+    # « Liberez de l'espace ») n'est pas une tache qui justifie un reveil
+    waiting = db.q1(
+        "SELECT COUNT(*) AS n FROM tasks WHERE (status='paused' OR "
+        "(status='pending' AND message != 'Libérez de l''espace pour continuer'))"
+    )["n"]
     return jsonify({
         "wake_hour": app_settings.get_int("window_start", 7) if waiting else None,
         "tasks_waiting": waiting,

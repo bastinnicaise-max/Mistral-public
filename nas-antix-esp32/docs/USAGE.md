@@ -190,7 +190,9 @@ conservé car plus grand »), reprises après redémarrage, etc.
 - **Comptes** : création, suppression, changement de mot de passe, statut
   admin, et surtout le **quota en Go** — modifiable à tout moment, même en le
   descendant sous l'usage actuel.
-- **Réglages** : délai d'inactivité avant extinction, fenêtre de travail
+- **Réglages** : délai d'inactivité avant extinction (les onglets cachés des
+  navigateurs ne comptent plus comme de l'activité — uniquement les pages
+  visibles et vos vraies actions), fenêtre de travail
   (7 h–18 h par défaut), URL et jeton de l'ESP32.
 - **Alimentation** : arrêt propre (termine les tâches), arrêt immédiat, arrêt
   forcé via l'ESP32 (PC bloqué), programmation/annulation du réveil 7 h, test

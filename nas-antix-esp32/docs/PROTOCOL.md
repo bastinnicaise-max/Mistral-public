@@ -352,6 +352,21 @@ redémarrage est déjà assurée par le serveur (`recover_after_boot` : vidéos
 reprises part1+concat, téléchargements .part, zips depuis le début,
 conclusion des tâches de test/mise à jour).
 
+**Réveil 7 h : programmé ET annulé automatiquement.** Le serveur réconcilie
+le réveil de la carte avec la file réelle toutes les 10 min :
+- des tâches réellement en attente → réveil 7 h armé/ré-affirmé ;
+- plus aucune tâche (finies, annulées) → **réveil annulé** — avant, une fois
+  armé, il réveillait le PC TOUS LES JOURS à 7 h pour toujours ;
+- les imports bloqués faute d'espace (quota) ne comptent pas comme des
+  tâches à traiter et ne déclenchent/entretiennent donc jamais de réveil.
+
+**Extinction pour inactivité : fiable.** Les heartbeats des navigateurs ne
+comptent comme activité que si la page est VISIBLE (un onglet caché —
+téléphone en poche, onglet oublié — ne bloque plus l'extinction). Et une
+file de tâches en attente qui n'a rien démarré depuis 2 h n'empêche plus
+l'extinction : elle est considérée bloquée, le PC s'éteint et les tâches
+reprendront au prochain réveil 7 h.
+
 ## Gardien anti-figeage (le PC est allumé mais le serveur ne répond plus)
 
 Un processus peut rester vivant tout en ne répondant plus (saturation mémoire
